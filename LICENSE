@@ -1,0 +1,34 @@
+Proprietary Software License - All Rights Reserved
+
+Copyright (c) 2026 Anuraj Singh. All Rights Reserved.
+
+1. Ownership and Proprietary Rights
+The original source code, documentation, user interface designs, haptic
+codebook definitions, custom visual assets, and all other original project
+materials contained in this repository ("the Project") are proprietary works
+authored and owned by Anuraj Singh.
+
+2. No License Granted
+No license or permission is granted—expressly, by implication, by estoppel,
+or otherwise—to copy, reproduce, modify, adapt, translate, merge, publish,
+distribute, sublicense, sell, or otherwise use or commercially exploit the
+Project or any substantial portion of it without the prior express written
+permission of Anuraj Singh.
+
+3. Public Repository Visibility
+Making this repository publicly visible on GitHub allows public viewing in
+accordance with GitHub's Terms of Service. Public visibility does NOT
+constitute a public dedication and does NOT grant any general right or
+permission to reuse, copy, modify, redistribute, or build upon the Project.
+
+4. Permission Requests
+Requests for permission, licensing inquiries, or authorized commercial use must
+be directed to the copyright owner, Anuraj Singh, through the official GitHub
+repository (https://github.com/its-anuraj/Vibro).
+
+5. Third-Party Components
+Third-party libraries, dependencies, SDKs, fonts, icon packs, and external
+tools referenced or installed separately (including packages declared in
+package.json, Expo/React Native modules, fonts, and Material Icons) remain the
+property of their respective owners and are governed solely by their own
+applicable third-party terms.

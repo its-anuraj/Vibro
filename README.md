@@ -38,7 +38,7 @@
 16. [Limitations & Device Compatibility](#limitations--device-compatibility)
 17. [Future Roadmap](#future-roadmap)
 18. [Contributing](#contributing)
-19. [License](#license)
+19. [License & Copyright](#license--copyright)
 20. [Acknowledgements & Contact](#acknowledgements--contact)
 
 ---
@@ -432,9 +432,15 @@ Contributions are welcome! To keep code quality and safety boundaries intact:
 
 ---
 
-## License
+## License & Copyright
 
-No `LICENSE` file is currently present in this repository. Until an open-source license file is added by the repository owner, all rights remain reserved by the author (`its-anuraj`).
+**Proprietary / All Rights Reserved**
+
+**Copyright © 2026 Anuraj Singh. All Rights Reserved.**
+
+This repository contains proprietary software and project materials owned by **Anuraj Singh**. Although the repository is publicly visible on GitHub, unauthorized copying, reproduction, reuse, modification, publication, redistribution, sublicensing, or commercial exploitation of this project—in whole or in part—is **not permitted** without the prior written permission of Anuraj Singh.
+
+All third-party libraries, frameworks, fonts, and icon packs remain subject to their respective licenses. See the root [LICENSE](LICENSE) file for full details.
 
 ---
 
