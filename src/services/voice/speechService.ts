@@ -654,26 +654,74 @@ export function startPushToTalkSession(handlers: {
     return () => undefined;
   }
 
-  const resolvedLocale = resolveEffectiveEnglishLocale(
+  let activeLocale = resolveEffectiveEnglishLocale(
     handlers.locale ?? usePreferencesStore.getState().speechLanguage
   );
-  const subs: EventSubscription[] = [
-    NativeSpeechRecognizer.addListener('result', handlers.onResult as (p: never) => void),
-    NativeSpeechRecognizer.addListener('error', handlers.onError as (p: never) => void),
-    NativeSpeechRecognizer.addListener('end', handlers.onEnd as (p: never) => void),
-  ];
+  let fallbackRetriedAt = 0;
+  let receivedPostFallbackEvent = false;
+  let disposed = false;
 
-  try {
-    const preferOffline = Boolean(NativeSpeechRecognizer.supportsOnDeviceRecognition?.());
+  const beginAttempt = (locale: string) => {
     NativeSpeechRecognizer.start({
-      lang: resolvedLocale,
+      lang: locale,
       interimResults: true,
       maxAlternatives: 1,
       continuous: handlers.continuous ?? false,
       addsPunctuation: true,
-      requiresOnDeviceRecognition: preferOffline,
+      // Do not hard-require offline models when unverified; allow Android/iOS system fallback
+      requiresOnDeviceRecognition: false,
     });
+  };
+
+  const subs: EventSubscription[] = [
+    NativeSpeechRecognizer.addListener('start', (() => {
+      if (fallbackRetriedAt > 0) {
+        receivedPostFallbackEvent = true;
+      }
+    }) as (p: never) => void),
+    NativeSpeechRecognizer.addListener('result', ((event: ExpoSpeechRecognitionResultEvent) => {
+      if (fallbackRetriedAt > 0) {
+        receivedPostFallbackEvent = true;
+      }
+      handlers.onResult(event);
+    }) as (p: never) => void),
+    NativeSpeechRecognizer.addListener('error', ((event: ExpoSpeechRecognitionErrorEvent) => {
+      if (disposed) return;
+      const canFallback =
+        fallbackRetriedAt === 0 &&
+        activeLocale !== 'en-US' &&
+        (event?.error === 'language-not-supported' || event?.error === 'service-not-allowed');
+      if (canFallback) {
+        fallbackRetriedAt = Date.now();
+        receivedPostFallbackEvent = false;
+        activeLocale = 'en-US';
+        try {
+          beginAttempt('en-US');
+          return;
+        } catch {
+          // Fall through to report the original recognition error
+        }
+      }
+      handlers.onError(event);
+    }) as (p: never) => void),
+    NativeSpeechRecognizer.addListener('end', (() => {
+      if (disposed) return;
+      const staleEndFromFailedLocale =
+        fallbackRetriedAt > 0 &&
+        !receivedPostFallbackEvent &&
+        Date.now() - fallbackRetriedAt < 350;
+      if (staleEndFromFailedLocale) {
+        fallbackRetriedAt = 0;
+        return;
+      }
+      handlers.onEnd();
+    }) as (p: never) => void),
+  ];
+
+  try {
+    beginAttempt(activeLocale);
   } catch {
+    disposed = true;
     for (const s of subs) s.remove();
     handlers.onError({
       error: 'unknown',
@@ -684,6 +732,7 @@ export function startPushToTalkSession(handlers: {
   }
 
   return () => {
+    disposed = true;
     for (const s of subs) {
       s.remove();
     }

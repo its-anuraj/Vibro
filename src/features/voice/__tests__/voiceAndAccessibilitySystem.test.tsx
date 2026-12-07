@@ -1134,5 +1134,60 @@ describe('Voice, Audio & Accessibility System (E2E & Unit)', () => {
       jest.spyOn(Linking, 'openSettings').mockRejectedValueOnce(new Error('No settings app'));
       expect(await openSystemAccessibilityOrAppSettings()).toBe(false);
     });
+
+    it('falls back from en-IN to en-US without forcing offline-only STT when regional pack is unavailable', async () => {
+      usePreferencesStore.setState({ speechLanguage: 'auto', speechFeedbackEnabled: true });
+      const onFinalTranscript = jest.fn();
+
+      const cleanup = await startManagedVoiceRecognition({
+        ownerId: 'stt_fallback_test',
+        continuous: true,
+        manualFinalizeOnStop: true,
+        onFinalTranscript,
+      });
+
+      expect(mockState.nativeCalls.start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lang: 'en-IN',
+          requiresOnDeviceRecognition: false,
+        })
+      );
+
+      // Simulate missing en-IN pack followed by immediate teardown end event
+      await act(async () => {
+        emitSpeechEvent('error', {
+          error: 'language-not-supported',
+          message: 'Language en-IN not installed',
+        });
+        emitSpeechEvent('end', null);
+      });
+
+      expect(mockState.nativeCalls.start).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          lang: 'en-US',
+          requiresOnDeviceRecognition: false,
+        })
+      );
+      expect(useSpeechStore.getState().micStatus).toBe('listening');
+
+      await act(async () => {
+        emitSpeechEvent('start', null);
+        emitSpeechEvent('result', {
+          isFinal: false,
+          results: [{ transcript: 'how are you', confidence: 0.9 }],
+        });
+      });
+
+      await act(async () => {
+        stopManagedVoiceRecognition('stt_fallback_test');
+        emitSpeechEvent('result', {
+          isFinal: true,
+          results: [{ transcript: 'how are you', confidence: 0.95 }],
+        });
+      });
+
+      expect(onFinalTranscript).toHaveBeenCalledWith('how are you', 0.95);
+      cleanup();
+    });
   });
 });
