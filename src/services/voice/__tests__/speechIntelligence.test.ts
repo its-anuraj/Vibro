@@ -169,6 +169,20 @@ describe('Vibro Call Direction & Rapid State Safety', () => {
     expect(missed.signalId).toBe('MISSED_CALL');
     expect(missed.accessibleSummary).toBe('Missed call from Mom');
 
+    const missedGroupSummary = classifyIncomingNotification(
+      buildRaw({
+        notificationKey: '0|com.google.android.dialer|0|GroupSummary_MissedCall|1000',
+        category: 'missed_call',
+        callDirection: 'missed',
+        title: 'Missed call',
+        text: '\u202a555-0200\u202c',
+        isGroupSummary: true,
+      })
+    );
+    expect(missedGroupSummary.category).toBe('missed_call');
+    expect(missedGroupSummary.accessibleSummary).toBe('Missed call from 555-0200');
+    expect(missedGroupSummary.accessibleSummary).not.toContain('Missed call from Missed call');
+
     const ended = classifyIncomingNotification(
       buildRaw({
         category: 'call',
@@ -179,6 +193,73 @@ describe('Vibro Call Direction & Rapid State Safety', () => {
     );
     expect(ended.isNoise).toBe(true);
     expect(ended.signalId).toBeNull();
+  });
+
+  it('deduplicates Google Dialer GroupSummary and child missed-call posts that swap title and body', async () => {
+    const playSpy = jest.fn(async () => true);
+    const speakSpy = jest.fn(async () => true);
+    const saveEvent = async (
+      e: Omit<NotificationEventRecord, 'id' | 'receivedAt'> & { receivedAt?: string }
+    ): Promise<NotificationEventRecord> => ({
+      ...e,
+      id: '1',
+      receivedAt: e.receivedAt ?? new Date().toISOString(),
+    });
+
+    const summaryRes = await processIncomingNotification(
+      {
+        notificationKey: '0|com.google.android.dialer|0|GroupSummary_MissedCall|1000',
+        packageName: 'com.google.android.dialer',
+        appName: 'Phone',
+        category: 'missed_call',
+        callDirection: 'missed',
+        title: 'Missed call',
+        text: '\u202a555-0200\u202c',
+        isGroupSummary: true,
+        postTime: 20_000,
+        receivedAtMs: 20_000,
+      },
+      { playSignal: playSpy, speak: speakSpy, saveEvent, announce: jest.fn() }
+    );
+    expect(summaryRes.outcome).toBe('processed');
+    expect(summaryRes.record?.accessibleSummary).toBe('Missed call from 555-0200');
+
+    const childRes = await processIncomingNotification(
+      {
+        notificationKey: '0|com.google.android.dialer|0|MissedCall_content://call_log/calls/1|1000',
+        packageName: 'com.google.android.dialer',
+        appName: 'Phone',
+        category: 'missed_call',
+        callDirection: 'missed',
+        title: '\u202a555-0200\u202c',
+        text: 'Missed call',
+        postTime: 20_250,
+        receivedAtMs: 20_250,
+      },
+      { playSignal: playSpy, speak: speakSpy, saveEvent, announce: jest.fn() }
+    );
+    expect(childRes.outcome).toBe('deduplicated');
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(speakSpy).toHaveBeenCalledTimes(1);
+
+    // Multi-missed-call summary ("Missed calls" / "2 missed calls") carries no caller identity -> ignored so child speaks caller
+    const multiCountSummary = await processIncomingNotification(
+      {
+        notificationKey: '0|com.google.android.dialer|1|GroupSummary_MissedCall|10146',
+        packageName: 'com.google.android.dialer',
+        appName: 'Phone',
+        category: 'missed_call',
+        callDirection: 'missed',
+        title: 'Missed calls',
+        text: '2 missed calls',
+        isGroupSummary: true,
+        postTime: 25_000,
+        receivedAtMs: 25_000,
+      },
+      { playSignal: playSpy, speak: speakSpy, saveEvent, announce: jest.fn() }
+    );
+    expect(multiCountSummary.outcome).toBe('ignored_summary');
+    expect(playSpy).toHaveBeenCalledTimes(1);
   });
 
   it('prevents duplicate call announcements and stops active ringing when transitioning to ongoing or ended', async () => {

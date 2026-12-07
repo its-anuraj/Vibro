@@ -106,6 +106,9 @@ class HapticNotificationListenerService : NotificationListenerService() {
     )
 
     if (callDirection != "none") {
+      if (isGroupSummary && callDirection == "missed" && isGenericMissedCallSummary(title, effectiveBody)) {
+        return
+      }
       val (shouldEmitCall, shouldCancelActive) =
         NotificationBridgeHub.updateCallStateAndShouldEmit(sbn.key, callDirection)
       if (shouldCancelActive) {
@@ -377,6 +380,15 @@ class HapticNotificationListenerService : NotificationListenerService() {
     } catch (_: Exception) {
       packageName
     }
+  }
+
+  private fun isGenericMissedCallSummary(title: String, body: String): Boolean {
+    val genericMissedRegex = Regex("""^(?:\d+\s+)?missed(?:\s+(?:video|voice|audio))?\s+calls?$""", RegexOption.IGNORE_CASE)
+    val cleanTitle = title.trim()
+    val cleanBody = body.trim()
+    val titleGeneric = cleanTitle.isEmpty() || genericMissedRegex.matches(cleanTitle)
+    val bodyGeneric = cleanBody.isEmpty() || genericMissedRegex.matches(cleanBody)
+    return titleGeneric && bodyGeneric
   }
 
   private fun containsEmergencyHint(title: String, body: String): Boolean {

@@ -2,6 +2,7 @@ import { AccessibilityInfo } from 'react-native';
 import { notificationRepository } from '@/database/repositories';
 import {
   classifyIncomingNotification,
+  isGenericSystemCallLabel,
   NotificationClassification,
 } from '@/features/notifications/classifier';
 import {
@@ -95,6 +96,13 @@ function buildDedupFingerprint(raw: ValidatedRawNotification, c: NotificationCla
 
 function buildContentFingerprint(raw: ValidatedRawNotification, c: NotificationClassification): string {
   return `${raw.packageName}|${c.normalizedTitle.toLowerCase()}|${c.normalizedBody.toLowerCase()}`;
+}
+
+function buildSwappedContentFingerprint(
+  raw: ValidatedRawNotification,
+  c: NotificationClassification
+): string {
+  return `${raw.packageName}|${c.normalizedBody.toLowerCase()}|${c.normalizedTitle.toLowerCase()}`;
 }
 
 function pruneOldDedupEntries(now: number): void {
@@ -224,8 +232,10 @@ export async function processIncomingNotification(
   if (
     raw.isGroupSummary &&
     !classification.isEmergency &&
-    !classification.normalizedTitle &&
-    !classification.normalizedBody
+    ((!classification.normalizedTitle && !classification.normalizedBody) ||
+      (classification.category === 'missed_call' &&
+        isGenericSystemCallLabel(classification.normalizedTitle, raw.appName) &&
+        isGenericSystemCallLabel(classification.normalizedBody, raw.appName)))
   ) {
     return { outcome: 'ignored_summary' };
   }
@@ -242,8 +252,13 @@ export async function processIncomingNotification(
   const isNavCategory = classification.category === 'navigation' && Boolean(classification.navigation);
   const fingerprint = buildDedupFingerprint(raw, classification);
   const contentFingerprint = buildContentFingerprint(raw, classification);
+  const swappedContentFingerprint = buildSwappedContentFingerprint(raw, classification);
   const previousSeenAt = recentNotificationMap.get(fingerprint);
   const previousContentSeenAt = recentContentMap.get(contentFingerprint);
+  const previousSwappedSeenAt =
+    swappedContentFingerprint !== contentFingerprint
+      ? recentContentMap.get(swappedContentFingerprint)
+      : undefined;
 
   if (
     !raw.handledInBackground &&
@@ -251,7 +266,9 @@ export async function processIncomingNotification(
     ((previousSeenAt !== undefined && now - previousSeenAt < DEDUP_WINDOW_MS) ||
       (raw.isGroupSummary &&
         previousContentSeenAt !== undefined &&
-        now - previousContentSeenAt < CONTENT_DEDUP_WINDOW_MS))
+        now - previousContentSeenAt < CONTENT_DEDUP_WINDOW_MS) ||
+      (previousSwappedSeenAt !== undefined &&
+        now - previousSwappedSeenAt < CONTENT_DEDUP_WINDOW_MS))
   ) {
     return {
       outcome: 'deduplicated',

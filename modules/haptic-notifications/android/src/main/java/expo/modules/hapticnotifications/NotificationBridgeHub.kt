@@ -67,11 +67,11 @@ object NotificationBridgeHub {
   )
   private val CURRENCY_REGEX = Regex("""(?:[₹$€£¥]|rs\.?|inr|usd|eur|gbp)\s*[\d,]+""", RegexOption.IGNORE_CASE)
   private val PAYMENT_REGEX = Regex(
-    """\b(payment|paid|debited|credited|received|transferred|transaction|upi|imps|neft|refund|payout|declined|pago)\b""",
+    """(?:\b(payment|paid|debited|credited|received|transferred|transaction|upi|imps|neft|refund|payout|declined|pago)\b|भुगतान|डेबिट|क्रेडिट)""",
     RegexOption.IGNORE_CASE
   )
   private val DELIVERY_REGEX = Regex(
-    """\b(order\s+(?:confirmed|packed|shipped|dispatched|delivered)|out\s+for\s+delivery|shipped|dispatched|package\s+(?:arrived|delivered)|parcel|tracking|delivery\s+partner)\b""",
+    """(?:\b(order\s+(?:confirmed|packed|shipped|dispatched|delivered)|out\s+for\s+delivery|shipped|dispatched|package\s+(?:arrived|delivered)|parcel|tracking|delivery\s+partner)\b|ऑर्डर|डिलीवरी|डिलीवर)""",
     RegexOption.IGNORE_CASE
   )
   private val PROMO_NOISE_REGEX = Regex(
@@ -158,6 +158,8 @@ object NotificationBridgeHub {
    * Suppresses identical (package + title + body) notifications across distinct notification keys
    * such as Android child + group-summary double posts.
    */
+  private val BIDI_REGEX = Regex("[\u200E\u200F\u202A-\u202E\u2066-\u2069]")
+
   fun isContentDuplicateAndRecord(
     packageName: String,
     title: String,
@@ -165,8 +167,8 @@ object NotificationBridgeHub {
     isGroupSummary: Boolean,
     nowMs: Long = System.currentTimeMillis()
   ): Boolean {
-    val normTitle = title.trim().lowercase()
-    val normBody = body.trim().lowercase()
+    val normTitle = BIDI_REGEX.replace(title, "").replace(Regex("\\s+"), " ").trim().lowercase()
+    val normBody = BIDI_REGEX.replace(body, "").replace(Regex("\\s+"), " ").trim().lowercase()
     if (normTitle.isBlank() && normBody.isBlank()) return false
 
     if (recentContentFingerprints.size > 120) {
@@ -174,9 +176,13 @@ object NotificationBridgeHub {
     }
 
     val contentKey = "$packageName|$normTitle|$normBody"
-    val previous = recentContentFingerprints[contentKey]
-    val window = if (isGroupSummary) CONTENT_DEDUP_WINDOW_MS else 4_000L
-    if (previous != null && nowMs - previous < window) {
+    val swappedContentKey = "$packageName|$normBody|$normTitle"
+    val prevForward = recentContentFingerprints[contentKey]
+    val prevSwapped = if (swappedContentKey != contentKey) recentContentFingerprints[swappedContentKey] else null
+    if (prevForward != null && nowMs - prevForward < if (isGroupSummary) CONTENT_DEDUP_WINDOW_MS else 4_000L) {
+      return true
+    }
+    if (prevSwapped != null && nowMs - prevSwapped < CONTENT_DEDUP_WINDOW_MS) {
       return true
     }
     recentContentFingerprints[contentKey] = nowMs

@@ -138,7 +138,10 @@ const UPDATE_PACKAGES = new Set([
 ]);
 
 export function normalizeNotificationText(raw: string): string {
-  return raw.replace(/\s+/g, ' ').trim();
+  return raw
+    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function buildAccessibleSummary(
@@ -152,23 +155,29 @@ function buildAccessibleSummary(
   return `${label} from ${appName}. ${headline}${detail}`.trim();
 }
 
-function formatCallerDisplay(title: string, appName: string): string {
-  const cleanTitle = title.trim();
-  const cleanApp = appName.trim();
-  if (
-    !cleanTitle ||
-    cleanTitle.toLowerCase() === cleanApp.toLowerCase() ||
-    /^(incoming call|outgoing call|ongoing call|unknown|private number|no caller id|phone|call)$/i.test(
-      cleanTitle
-    )
-  ) {
-    return 'unknown caller';
-  }
-  return cleanTitle;
+export function isGenericSystemCallLabel(value: string, appName: string): boolean {
+  const clean = value.trim();
+  if (!clean) return true;
+  if (appName.trim() && clean.toLowerCase() === appName.trim().toLowerCase()) return true;
+  return /^(incoming(?:\s+(?:video|voice|audio))?\s+call|outgoing(?:\s+(?:video|voice|audio))?\s+call|ongoing(?:\s+(?:video|voice|audio))?\s+call|(?:\d+\s+)?missed(?:\s+(?:video|voice|audio))?\s+calls?|missed\s+\d+\s+calls?|new\s+voicemail|unknown(?:\s+caller)?|private\s+number|no\s+caller\s+id|phone|dialer|call(?:\s+ended)?|tap\s+to\s+return\s+to\s+call)$/i.test(
+    clean
+  );
 }
 
-function buildCallSummary(prefix: string, title: string, appName: string): string {
-  const caller = formatCallerDisplay(title, appName);
+function formatCallerDisplay(title: string, body: string, appName: string): string {
+  const cleanTitle = title.trim();
+  const cleanBody = body.trim();
+  if (!isGenericSystemCallLabel(cleanTitle, appName)) {
+    return cleanTitle;
+  }
+  if (!isGenericSystemCallLabel(cleanBody, appName)) {
+    return cleanBody;
+  }
+  return 'unknown caller';
+}
+
+function buildCallSummary(prefix: string, title: string, body: string, appName: string): string {
+  const caller = formatCallerDisplay(title, body, appName);
   return caller === 'unknown caller' ? `${prefix} from unknown caller` : `${prefix} from ${caller}`;
 }
 
@@ -251,25 +260,35 @@ function isCriticalEmergency(combined: string, pkg: string, androidCat: string):
   if (androidCat === 'alarm') return true;
   if (isSecurityOrFraudAlert(combined)) return true;
 
-  return /\b(emergency|amber\s+alert|evacuate|shelter\s+in\s+place|earthquake|tornado|hurricane|flood\s+warning|fire\s+alarm|critical\s+alert|sos|medical\s+alert|urgent\s+security|alerta\s+de\s+emergencia|आपातकाल)\b/i.test(
-    combined
+  return (
+    /\b(emergency|amber\s+alert|evacuate|shelter\s+in\s+place|earthquake|tornado|hurricane|flood\s+warning|fire\s+alarm|critical\s+alert|sos|medical\s+alert|urgent\s+security|alerta\s+de\s+emergencia)\b/i.test(
+      combined
+    ) || /आपातकाल/.test(combined)
   );
 }
 
 function isOtpVerification(combined: string, hasCurrencyAmount: boolean): boolean {
   const hasOtpIntent =
-    /\b(otp|one[- ]time\s*(?:password|passcode|code|pin)|verification\s*code|security\s*code|2fa|two[- ]factor|auth(?:entication)?\s*code|login\s*code|confirm(?:ation)?\s*code|passcode|código\s*de\s*verificación|ओटीपी|सत्यापन\s*कोड)\b/i.test(
+    /\b(otp|one[- ]time\s*(?:password|passcode|code|pin)|verification\s*code|security\s*code|2fa|two[- ]factor|auth(?:entication)?\s*code|login\s*code|confirm(?:ation)?\s*code|passcode|código\s*de\s*verificación)\b/i.test(
       combined
-    );
+    ) || /ओटीपी|सत्यापन\s*कोड/.test(combined);
 
   if (!hasOtpIntent) return false;
 
   // Guard against currency values masquerading as codes unless explicit OTP wording is also matched
-  if (hasCurrencyAmount && !/\b(otp|verification\s*code|2fa|passcode)\b/i.test(combined)) {
+  if (
+    hasCurrencyAmount &&
+    !/\b(otp|verification\s*code|2fa|passcode)\b/i.test(combined) &&
+    !/ओटीपी|सत्यापन\s*कोड/.test(combined)
+  ) {
     return false;
   }
 
-  return /\b(?:\d{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})\b/i.test(combined) || /\botp\b/i.test(combined);
+  return (
+    /\b(?:\d{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})\b/i.test(combined) ||
+    /\botp\b/i.test(combined) ||
+    /ओटीपी/.test(combined)
+  );
 }
 
 function isOutgoingOngoingOrEndedCall(
@@ -316,8 +335,10 @@ function isMissedCall(
   androidCat: string
 ): boolean {
   if (raw.callDirection === 'missed' || androidCat === 'missed_call') return true;
-  return /\b(missed\s+(?:video\s+|voice\s+|audio\s+)?call|missed\s+\d+\s+calls?|llamada\s+perdida|appel\s+manqué|मिस्ड\s+कॉल|new\s+voicemail)\b/i.test(
-    combined
+  return (
+    /\b(missed\s+(?:video\s+|voice\s+|audio\s+)?call|missed\s+\d+\s+calls?|llamada\s+perdida|appel\s+manqué|new\s+voicemail)\b/i.test(
+      combined
+    ) || /मिस्ड\s*कॉल/.test(combined)
   );
 }
 
@@ -358,11 +379,17 @@ function isPaymentOrBanking(
     );
 
   const hasTransactionIntent =
-    /\b(payment|paid|debited|credited|received|transferred|transaction|upi|imps|neft|rtgs|wallet|card\s+ending|a\/c|account\s+(?:credited|debited)|auto[- ]?pay|invoice|refund|payout|salary|withdraw(?:n|al)|payment\s+failed|declined|pago|pagado|भुगतान|डेबिट|क्रेडिट)\b/i.test(
+    /\b(payment|paid|debited|credited|received|transferred|transaction|upi|imps|neft|rtgs|wallet|card\s+ending|a\/c|account\s+(?:credited|debited)|auto[- ]?pay|invoice|refund|payout|salary|withdraw(?:n|al)|payment\s+failed|declined|pago|pagado)\b/i.test(
       combined
-    );
+    ) || /भुगतान|डेबिट|क्रेडिट/.test(combined);
 
-  if (hasTransactionIntent && (hasCurrencyAmount || fromPaymentApp || /\b(successful|failed|declined|confirmed|processed)\b/i.test(combined))) {
+  if (
+    hasTransactionIntent &&
+    (hasCurrencyAmount ||
+      fromPaymentApp ||
+      /\b(successful|failed|declined|confirmed|processed)\b/i.test(combined) ||
+      /सफल|प्राप्त|असफल/.test(combined))
+  ) {
     return true;
   }
 
@@ -377,9 +404,9 @@ function isDeliveryOrOrderUpdate(combined: string, pkg: string): boolean {
     );
 
   const hasOrderState =
-    /\b(order\s+(?:has\s+been\s+|is\s+)?(?:confirmed|packed|shipped|dispatched|delivered|ready|delayed)|out\s+for\s+delivery|shipped|dispatched|package\s+(?:arrived|delivered|delayed|at\s+door)|parcel|tracking|delivery\s+(?:partner|executive|driver|arriving|today)|arriving\s+(?:today|soon|in\s+\d+)|en\s+camino|envío|entregado|डिलीवरी|ऑर्डर)\b/i.test(
+    /\b(order\s+(?:has\s+been\s+|is\s+)?(?:confirmed|packed|shipped|dispatched|delivered|ready|delayed)|out\s+for\s+delivery|shipped|dispatched|package\s+(?:arrived|delivered|delayed|at\s+door)|parcel|tracking|delivery\s+(?:partner|executive|driver|arriving|today)|arriving\s+(?:today|soon|in\s+\d+)|en\s+camino|envío|entregado)\b/i.test(
       combined
-    );
+    ) || /डिलीवरी|डिलीवर|ऑर्डर|पहुँच\s*गया/.test(combined);
 
   return hasOrderState || (fromDeliveryPkg && /\b(order|package|parcel|delivery|rider|driver|eta)\b/i.test(combined));
 }
@@ -388,8 +415,10 @@ function isReminderOrCalendar(combined: string, pkg: string, androidCat: string)
   if (androidCat === 'event' || androidCat === 'reminder') return true;
   if (CALENDAR_REMINDER_PACKAGES.has(pkg)) return true;
 
-  return /\b(reminder|calendar|meeting|appointment|starts\s+in|due\s+(?:today|tomorrow|in)|event\s+starting|timer|scheduled\s+for|medication|pill|recordatorio|cita|रिमाइंडर)\b/i.test(
-    combined
+  return (
+    /\b(reminder|calendar|meeting|appointment|starts\s+in|due\s+(?:today|tomorrow|in)|event\s+starting|timer|scheduled\s+for|medication|pill|recordatorio|cita)\b/i.test(
+      combined
+    ) || /रिमाइंडर/.test(combined)
   );
 }
 
@@ -522,7 +551,7 @@ export function classifyIncomingNotification(
       reason: 'Recognized missed call or voicemail notification.',
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: buildCallSummary('Missed call', normalizedTitle, raw.appName),
+      accessibleSummary: buildCallSummary('Missed call', normalizedTitle, normalizedBody, raw.appName),
     };
   }
 
@@ -553,7 +582,7 @@ export function classifyIncomingNotification(
       reason: 'Recognized active incoming call.',
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: buildCallSummary('Incoming call', normalizedTitle, raw.appName),
+      accessibleSummary: buildCallSummary('Incoming call', normalizedTitle, normalizedBody, raw.appName),
     };
   }
 

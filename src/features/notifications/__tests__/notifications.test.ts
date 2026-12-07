@@ -214,6 +214,57 @@ describe('Phase 2 Notification Classifier', () => {
       ).signalId
     ).toBe('GENERAL_NOTIFICATION');
   });
+
+  it('classifies Devanagari Hindi delivery, OTP, and payment alerts without ASCII word boundary traps and strips bidi marks', () => {
+    const hindiDelivery = classifyIncomingNotification(
+      buildRaw({
+        packageName: 'com.google.android.apps.messaging',
+        appName: 'Messages',
+        category: 'msg',
+        title: '+91 98111 22334',
+        text: 'आपका ऑर्डर सफलतापूर्वक डिलीवर हो गया है।',
+      })
+    );
+    expect(hindiDelivery.category).toBe('delivery');
+    expect(hindiDelivery.signalId).toBe('DELIVERY_UPDATE');
+
+    const hindiDebit = classifyIncomingNotification(
+      buildRaw({
+        packageName: 'com.google.android.apps.messaging',
+        appName: 'Messages',
+        category: 'msg',
+        title: 'SBI-UPI',
+        text: 'आपके खाते से ₹500 डेबिट किए गए हैं',
+      })
+    );
+    expect(hindiDebit.category).toBe('payment');
+    expect(hindiDebit.signalId).toBe('PAYMENT_ALERT');
+
+    const hindiOtp = classifyIncomingNotification(
+      buildRaw({
+        packageName: 'com.google.android.apps.messaging',
+        appName: 'Messages',
+        category: 'msg',
+        title: 'Bank Alert',
+        text: 'आपका ओटीपी 482910 है',
+      })
+    );
+    expect(hindiOtp.category).toBe('otp');
+    expect(hindiOtp.signalId).toBe('OTP_CODE');
+
+    const bidiCaller = classifyIncomingNotification(
+      buildRaw({
+        packageName: 'com.google.android.dialer',
+        appName: 'Phone',
+        category: 'call',
+        callDirection: 'incoming',
+        title: '\u202a555-0199\u202c',
+        text: 'Incoming call',
+      })
+    );
+    expect(bidiCaller.normalizedTitle).toBe('555-0199');
+    expect(bidiCaller.accessibleSummary).toBe('Incoming call from 555-0199');
+  });
 });
 
 describe('Phase 2 Notification Processor & Safety Workflow', () => {
