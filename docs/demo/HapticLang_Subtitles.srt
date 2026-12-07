@@ -1,0 +1,315 @@
+1
+00:00:00,450 --> 00:00:04,120
+Mobile devices communicate through screens and sound every day,
+
+2
+00:00:04,120 --> 00:00:07,150
+leaving touch largely unused beyond generic buzzing.
+
+3
+00:00:07,100 --> 00:00:11,389
+Meet HapticLang, presented as Vibro: an Android-first assistive app
+
+4
+00:00:11,389 --> 00:00:15,486
+that converts messages, voice input, and alerts into structured,
+
+5
+00:00:15,486 --> 00:00:17,662
+understandable vibration patterns.
+
+6
+00:00:18,578 --> 00:00:22,303
+Today's notification model leaves real communication gaps.
+
+7
+00:00:22,253 --> 00:00:25,302
+Users with blindness or low vision depend heavily on
+
+8
+00:00:25,302 --> 00:00:29,583
+spoken summaries and screen-reader labels, while Deaf and hard-of-hearing
+
+9
+00:00:29,583 --> 00:00:32,163
+users can miss sound cues in noisy or silent
+
+10
+00:00:32,163 --> 00:00:32,515
+rooms.
+
+11
+00:00:32,515 --> 00:00:36,608
+Standard buzzes never reveal what happened, which direction matters,
+
+12
+00:00:36,608 --> 00:00:39,557
+or how urgent a signal is, and letting generative
+
+13
+00:00:39,557 --> 00:00:43,228
+AI invent raw motor timings creates unpredictable sensations.
+
+14
+00:00:43,228 --> 00:00:46,490
+Users need a consistent, learnable tactile language.
+
+15
+00:00:47,410 --> 00:00:50,760
+Here is the live HapticLang application running on Android.
+
+16
+00:00:50,710 --> 00:00:54,392
+The Home screen centers directly around everyday action: Convert
+
+17
+00:00:54,392 --> 00:00:56,808
+Message to Touch lets you type or speak an
+
+18
+00:00:56,808 --> 00:01:00,433
+alert immediately, while Quick Actions link directly to Explore
+
+19
+00:01:00,433 --> 00:01:03,022
+Patterns, Start Learning, and Create Pattern.
+
+20
+00:01:03,022 --> 00:01:06,754
+Along the bottom navigation bar, users move smoothly between
+
+21
+00:01:06,754 --> 00:01:11,295
+Home, tactile Notifications, the structured Learning hub, active Practice
+
+22
+00:01:11,295 --> 00:01:13,410
+drills, and personalized Settings.
+
+23
+00:01:14,322 --> 00:01:17,272
+Let's see how HapticLang understands a real message.
+
+24
+00:01:17,222 --> 00:01:20,220
+Inside Create Haptic Message, users can enter up to
+
+25
+00:01:20,220 --> 00:01:24,160
+five hundred characters or use push-to-talk voice dictation powered
+
+26
+00:01:24,160 --> 00:01:25,747
+by Expo Speech Recognition.
+
+27
+00:01:25,747 --> 00:01:28,595
+Selecting a phrase like 'Your cab is waiting on
+
+28
+00:01:28,595 --> 00:01:32,474
+your left' and tapping Understand Message triggers local context
+
+29
+00:01:32,474 --> 00:01:36,656
+analysis for negation, certainty, tense, and spatial cues, optionally
+
+30
+00:01:36,656 --> 00:01:39,747
+assisted online by a Gemini Supabase Edge Function.
+
+31
+00:01:39,747 --> 00:01:43,967
+Rather than guessing motor timings, the app populates verified
+
+32
+00:01:43,967 --> 00:01:49,616
+structured fields inside Message Details—showing category, confidence tier, intent,
+
+33
+00:01:49,616 --> 00:01:53,700
+pickup direction, and priority—so users can review or refine
+
+34
+00:01:53,700 --> 00:01:55,197
+every parameter first.
+
+35
+00:01:56,114 --> 00:01:59,753
+When we tap Generate Pattern, pure TypeScript logic validates
+
+36
+00:01:59,753 --> 00:02:02,915
+the semantic payload with Zod and compiles it through
+
+37
+00:02:02,915 --> 00:02:06,614
+Codebook version 1.0 into repeatable pulse and pause segments.
+
+38
+00:02:06,564 --> 00:02:11,065
+Directional alerts use asymmetric contours—such as Short, Short, Long
+
+39
+00:02:11,065 --> 00:02:14,327
+for left turns versus Long, Short, Short for right
+
+40
+00:02:14,327 --> 00:02:18,176
+turns—displayed clearly on the proportional Pulse Timeline.
+
+41
+00:02:18,176 --> 00:02:22,708
+On Android, our custom Kotlin HapticWaveform module drives VibratorManager
+
+42
+00:02:22,708 --> 00:02:27,424
+waveforms using accessibility attributes, falling back cleanly to timing-only
+
+43
+00:02:27,424 --> 00:02:30,364
+vibration when hardware lacks amplitude control.
+
+44
+00:02:30,364 --> 00:02:33,776
+Users can also browse twenty-seven official patterns in the
+
+45
+00:02:33,776 --> 00:02:37,071
+library or author custom signals under ten seconds inside
+
+46
+00:02:37,071 --> 00:02:38,864
+the interactive pattern editor.
+
+47
+00:02:39,778 --> 00:02:43,311
+A tactile language only succeeds when users can recognize
+
+48
+00:02:43,311 --> 00:02:44,365
+patterns by feel.
+
+49
+00:02:44,315 --> 00:02:48,157
+The Learn tab provides a five-level curriculum spanning seventeen
+
+50
+00:02:48,157 --> 00:02:51,822
+guided lessons, while the Practice tab delivers blind baseline
+
+51
+00:02:51,822 --> 00:02:55,427
+recognition drills and focused category drills backed by real
+
+52
+00:02:55,427 --> 00:02:58,028
+SQLite accuracy and response-speed tracking.
+
+53
+00:02:58,028 --> 00:03:02,828
+On Android, an opt-in NotificationListenerService classifies allowed app alerts
+
+54
+00:03:02,828 --> 00:03:07,203
+and distinguishes incoming, outgoing, and missed calls locally on-device
+
+55
+00:03:07,203 --> 00:03:08,965
+while respecting Quiet Hours.
+
+56
+00:03:08,965 --> 00:03:12,849
+Inside Settings, users can switch sensory presets like Screen
+
+57
+00:03:12,849 --> 00:03:16,287
+Reader, Deaf and Hard of Hearing, or Touch-First, tune
+
+58
+00:03:16,287 --> 00:03:20,935
+vibration strength, select multilingual voice languages, and manage local
+
+59
+00:03:20,935 --> 00:03:21,253
+data.
+
+60
+00:03:22,170 --> 00:03:26,464
+Behind the interface sits a modular, local-first architecture built
+
+61
+00:03:26,464 --> 00:03:31,590
+with React Native zero-point-eighty-eight, Expo SDK fifty-eight, TypeScript, and
+
+62
+00:03:31,590 --> 00:03:32,295
+NativeWind.
+
+63
+00:03:32,245 --> 00:03:36,126
+Seven Zustand stores and TanStack Query manage workflow state
+
+64
+00:03:36,126 --> 00:03:39,881
+alongside Zod runtime validation and an offline Expo SQLite
+
+65
+00:03:39,881 --> 00:03:44,653
+database, paired with optional Clerk authentication and Supabase PostgreSQL
+
+66
+00:03:44,653 --> 00:03:47,707
+synchronization protected by Row Level Security.
+
+67
+00:03:47,707 --> 00:03:51,500
+Two custom Kotlin Expo modules bridge native Android vibration
+
+68
+00:03:51,500 --> 00:03:55,721
+and notification APIs, while our multilingual speech pipeline handles
+
+69
+00:03:55,721 --> 00:04:00,370
+currency formatting, spaced security codes, and Hindi-English normalization.
+
+70
+00:04:01,274 --> 00:04:05,209
+Reliability is backed by twenty-seven Jest suites totaling one
+
+71
+00:04:05,209 --> 00:04:10,349
+hundred eighty-seven passing tests across encoding, waveform validation, priority
+
+72
+00:04:10,349 --> 00:04:15,616
+queueing, call detection, speech safety, and persistence—alongside clean TypeScript
+
+73
+00:04:15,616 --> 00:04:16,949
+and Expo lint checks.
+
+74
+00:04:16,899 --> 00:04:20,739
+While Android emulators verify logic and routing, real tactile
+
+75
+00:04:20,739 --> 00:04:23,836
+nuance still depends on physical vibration motors.
+
+76
+00:04:24,754 --> 00:04:30,043
+By separating semantic understanding from deterministic tactile synthesis, HapticLang
+
+77
+00:04:30,043 --> 00:04:34,274
+turns smartphone vibration into a clear, customizable, and learnable
+
+78
+00:04:34,274 --> 00:04:35,829
+communication experience.
+
+79
+00:04:35,779 --> 00:04:37,104
+Thank you for watching.

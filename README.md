@@ -21,17 +21,18 @@
 ## Table of Contents
 
 1. [Project Overview](#project-overview)
-2. [Key Features](#key-features)
-3. [Screenshots](#screenshots)
-4. [Technology Stack](#technology-stack)
-5. [Application Architecture](#application-architecture)
-6. [Project Scope](#project-scope)
-7. [Scalability & Future Potential](#scalability--future-potential)
-8. [Future Roadmap](#future-roadmap)
-9. [Installation & Setup](#installation--setup)
-10. [Project Structure](#project-structure)
-11. [Current Status](#current-status)
-12. [Contribution & License](#contribution--license)
+2. [Product Demo Video](#product-demo-video)
+3. [Key Features](#key-features)
+4. [Screenshots](#screenshots)
+5. [Technology Stack](#technology-stack)
+6. [Application Architecture](#application-architecture)
+7. [Project Scope](#project-scope)
+8. [Scalability & Future Potential](#scalability--future-potential)
+9. [Future Roadmap](#future-roadmap)
+10. [Installation & Setup](#installation--setup)
+11. [Project Structure](#project-structure)
+12. [Current Status](#current-status)
+13. [Contribution & License](#contribution--license)
 
 ---
 
@@ -55,6 +56,20 @@ Instead of relying on generic buzzing, Vibro separates **natural language unders
 - **Everyday Multimodal Users:** Discreet tactile recognition of turns, deliveries, cabs, incoming/missed calls, and alerts without checking a screen.
 
 > **Accessibility Notice:** Vibro's tactile grammar (`Codebook v1.0`) is an application-defined communication layer. It is not a certified medical device or primary emergency-alert hardware replacement, and physical vibration nuance varies across phone motors.
+
+---
+
+## Product Demo Video
+
+Full 4-minute 38-second (`4:38`, `1080p` H.264/AAC) walkthrough with synchronized male English narration, subtitles, and live screen captures of **HapticLang (Vibro)** running on Android (`Pixel_7`), including a `2x` callout of the proportional `Pulse Timeline`:
+
+<div align="center">
+
+[![Watch HapticLang / Vibro Product Demo (04:38)](docs/demo/demo-preview.png)](https://github.com/its-anuraj/Vibro/blob/main/docs/demo/HapticLang_Demo_Final.mp4)
+
+**[▶ Watch Demo Video (MP4 · 4:38 · 1080p)](https://github.com/its-anuraj/Vibro/blob/main/docs/demo/HapticLang_Demo_Final.mp4)** · **[Direct MP4 File](docs/demo/HapticLang_Demo_Final.mp4)** · **[Narration Script](docs/demo/HapticLang_Demo_Script.md)** · **[Scene Timeline](docs/demo/HapticLang_Scene_Timeline.md)** · **[Subtitles (.srt)](docs/demo/HapticLang_Subtitles.srt)** · **[Verified Technical Overview](docs/demo/HapticLang_Technical_Overview.md)**
+
+</div>
 
 ---
 
@@ -240,7 +255,9 @@ Additional backend/database deployment details live in [SETUP.md](SETUP.md), [DA
 ```text
 Vibro/
 ├── assets/images/              # Launcher icons, adaptive Android icons, splash & favicon
-├── docs/screenshots/           # Emulator screenshots of current app screens
+├── docs/
+│   ├── demo/                   # Exported product demo video (4:38 MP4), subtitles, script & technical overview
+│   └── screenshots/            # Emulator screenshots of current app screens
 ├── modules/
 │   ├── haptic-notifications/   # Kotlin Expo module: NotificationListenerService & call bridge
 │   └── haptic-waveform/        # Kotlin Expo module: VibratorManager / VibrationEffect playback

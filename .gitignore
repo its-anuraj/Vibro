@@ -52,12 +52,14 @@ supabase/.temp/
 *.apk
 *.aab
 
-# local test media, Python venvs, and coverage artifacts
+# local test media, Python venvs, demo scratch output, and coverage artifacts
 .venv/
 venv/
 coverage/
+demo_output/
 *.mp3
 *.mp4
+!docs/demo/*.mp4
 *.wav
 *.m4a
 *.log
