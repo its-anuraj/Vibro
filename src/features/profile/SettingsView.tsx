@@ -447,7 +447,7 @@ export function SettingsView({ showBack = true }: { showBack?: boolean }) {
             <Text className="font-label-bold text-label-md text-on-surface">
               Speech & Recognition Language
             </Text>
-            <View className="flex-row gap-sm" accessibilityRole="radiogroup">
+            <View className="flex-row flex-wrap gap-sm" accessibilityRole="radiogroup">
               {SPEECH_LANGUAGE_OPTIONS.map((opt) => {
                 const active = speechLanguage === opt.value;
                 return (
@@ -457,7 +457,7 @@ export function SettingsView({ showBack = true }: { showBack?: boolean }) {
                     accessibilityRole="radio"
                     accessibilityState={{ checked: active }}
                     accessibilityLabel={`Language ${opt.label}`}
-                    className={`flex-1 min-h-11 px-minimal rounded-input border items-center justify-center ${
+                    className={`min-w-[28%] flex-1 min-h-11 px-compact rounded-input border items-center justify-center ${
                       active
                         ? 'bg-primary border-primary'
                         : 'bg-surface border-border active:bg-pale-mint'
@@ -469,7 +469,7 @@ export function SettingsView({ showBack = true }: { showBack?: boolean }) {
                         active ? 'text-on-primary' : 'text-on-surface-variant'
                       }`}
                     >
-                      {opt.value}
+                      {opt.value === 'auto' ? 'Auto (IN)' : opt.value}
                     </Text>
                   </Pressable>
                 );

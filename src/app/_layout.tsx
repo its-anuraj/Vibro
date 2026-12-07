@@ -17,7 +17,7 @@ import { AppAuthProvider, useAppAuth } from '@/features/auth/AuthContext';
 import { refreshHardwareCapabilities, stopPlayback } from '@/features/haptics/playback/coordinator';
 import { useNotificationBridge } from '@/hooks/useNotificationBridge';
 import { synchronizeLocalWithCloud } from '@/services/sync/syncService';
-import { stopAllVoiceAndAudio } from '@/services/voice/speechService';
+import { refreshAvailableSpeechVoices, stopAllVoiceAndAudio } from '@/services/voice/speechService';
 import { usePreferencesStore } from '@/store/preferencesStore';
 import { Colors } from '@/theme/tokens';
 
@@ -40,6 +40,7 @@ function AppBootstrap() {
   useEffect(() => {
     hydratePreferences();
     refreshHardwareCapabilities();
+    void refreshAvailableSpeechVoices(false);
 
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'background') {
@@ -47,6 +48,7 @@ function AppBootstrap() {
         void stopAllVoiceAndAudio();
       } else if (state === 'active') {
         refreshHardwareCapabilities();
+        void refreshAvailableSpeechVoices(true);
       }
     });
     return () => sub.remove();

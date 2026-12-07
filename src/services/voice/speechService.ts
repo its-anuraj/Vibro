@@ -12,6 +12,11 @@ import {
   parseNavigationInstruction,
 } from '@/features/notifications/parser';
 import { playEnginePattern, stopPlayback } from '@/features/haptics/playback/coordinator';
+import {
+  MultilingualSpeechSegment,
+  segmentMultilingualSpeech,
+  SpeechTargetLocale,
+} from '@/services/voice/languageDetector';
 import { ParsedNavigationInstruction } from '@/schemas/notification';
 import { usePreferencesStore } from '@/store/preferencesStore';
 import { useSpeechStore } from '@/store/speechStore';
@@ -45,9 +50,136 @@ interface ActiveVoiceSessionController {
   cancel: () => void;
 }
 
+interface SpeechUtteranceJob {
+  jobId: number;
+  speechId: string;
+  ownerId: string | null;
+  priority: 'emergency' | 'normal';
+  originalText: string;
+  dedupKey?: string;
+  rate: number;
+  pitch: number;
+  segments: MultilingualSpeechSegment[];
+  currentSegIdx: number;
+}
+
+const MAX_SPEECH_QUEUE = 16;
+const SPEECH_DEDUP_WINDOW_MS = 60_000;
+
 let activeSpeechSeq = 0;
+let nextSpeechJobId = 0;
 let activeMicCleanup: (() => void) | null = null;
 let activeVoiceSession: ActiveVoiceSessionController | null = null;
+let activeSpeechJob: SpeechUtteranceJob | null = null;
+let pendingSpeechQueue: SpeechUtteranceJob[] = [];
+let utteranceWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+const recentSpokenDedupMap = new Map<string, number>();
+
+let cachedVoiceRecords: Speech.Voice[] = [];
+let voicesLoaded = false;
+let voicesLoadPromise: Promise<Speech.Voice[]> | null = null;
+
+function resolveEffectiveEnglishLocale(prefLanguage?: string | null): 'en-IN' | 'en-GB' | 'en-US' {
+  if (prefLanguage === 'en-GB' || prefLanguage === 'en-US' || prefLanguage === 'en-IN') {
+    return prefLanguage;
+  }
+  return 'en-IN';
+}
+
+function clearUtteranceWatchdog(): void {
+  if (utteranceWatchdogTimer) {
+    clearTimeout(utteranceWatchdogTimer);
+    utteranceWatchdogTimer = null;
+  }
+}
+
+function pruneSpeechDedupMap(now: number): void {
+  for (const [k, ts] of recentSpokenDedupMap.entries()) {
+    if (now - ts > SPEECH_DEDUP_WINDOW_MS * 2) {
+      recentSpokenDedupMap.delete(k);
+    }
+  }
+}
+
+export function recordNotificationSpeechDedup(dedupKey: string, nowMs = Date.now()): void {
+  if (!dedupKey) return;
+  pruneSpeechDedupMap(nowMs);
+  recentSpokenDedupMap.set(dedupKey, nowMs);
+}
+
+export function resetSpeechQueueState(): void {
+  clearUtteranceWatchdog();
+  activeSpeechSeq += 1;
+  activeSpeechJob = null;
+  pendingSpeechQueue = [];
+  recentSpokenDedupMap.clear();
+}
+
+export function getPendingSpeechQueueCount(): number {
+  return pendingSpeechQueue.length;
+}
+
+function findBestVoiceIdentifier(targetLocale: SpeechTargetLocale): string | undefined {
+  if (!voicesLoaded || cachedVoiceRecords.length === 0) return undefined;
+  const targetLower = targetLocale.toLowerCase();
+  const baseLang = targetLower.split('-')[0];
+
+  const rankVoice = (v: Speech.Voice): number => {
+    const langLower = (v.language ?? '').toLowerCase();
+    const idLower = (v.identifier ?? v.name ?? '').toLowerCase();
+    let score = 0;
+    if (langLower === targetLower) score += 100;
+    else if (langLower === `${baseLang}-in` || langLower.startsWith(`${baseLang}_in`)) score += 75;
+    else if (langLower.startsWith(baseLang)) score += 35;
+    else return -1;
+
+    if (String(v.quality ?? '').toLowerCase() === 'enhanced') score += 20;
+    if (idLower.includes('local') || !idLower.includes('network')) score += 10;
+    return score;
+  };
+
+  let best: Speech.Voice | null = null;
+  let bestScore = 0;
+  for (const voice of cachedVoiceRecords) {
+    const s = rankVoice(voice);
+    if (s > bestScore) {
+      bestScore = s;
+      best = voice;
+    }
+  }
+
+  return best?.identifier || best?.name || undefined;
+}
+
+function hasInstalledHindiVoice(): boolean {
+  if (!voicesLoaded || cachedVoiceRecords.length === 0) return true;
+  return cachedVoiceRecords.some((v) => (v.language ?? '').toLowerCase().startsWith('hi'));
+}
+
+export async function refreshAvailableSpeechVoices(force = false): Promise<Speech.Voice[]> {
+  if (typeof Speech.getAvailableVoicesAsync !== 'function') {
+    return [];
+  }
+  if (!force && voicesLoaded) {
+    return cachedVoiceRecords;
+  }
+  if (voicesLoadPromise) {
+    return voicesLoadPromise;
+  }
+  voicesLoadPromise = Speech.getAvailableVoicesAsync()
+    .then((voices) => {
+      if (Array.isArray(voices)) {
+        cachedVoiceRecords = voices;
+        voicesLoaded = true;
+      }
+      return cachedVoiceRecords;
+    })
+    .catch(() => cachedVoiceRecords)
+    .finally(() => {
+      voicesLoadPromise = null;
+    });
+  return voicesLoadPromise;
+}
 
 export interface VoiceRecognitionAvailability {
   supported: boolean;
@@ -89,6 +221,10 @@ export async function getSupportedSpeechLanguages(): Promise<string[]> {
   try {
     if (typeof Speech.getAvailableVoicesAsync === 'function') {
       const voices = await Speech.getAvailableVoicesAsync();
+      if (Array.isArray(voices)) {
+        cachedVoiceRecords = voices;
+        voicesLoaded = true;
+      }
       const langs = Array.from(new Set(voices.map((v) => v.language).filter(Boolean)));
       return langs;
     }
@@ -98,6 +234,127 @@ export async function getSupportedSpeechLanguages(): Promise<string[]> {
   return ['en-US'];
 }
 
+function advanceQueueOrFinish(completedSeq: number, jobId: number, segIdx: number): void {
+  if (completedSeq !== activeSpeechSeq) return;
+  if (!activeSpeechJob || activeSpeechJob.jobId !== jobId || activeSpeechJob.currentSegIdx !== segIdx) {
+    return;
+  }
+
+  clearUtteranceWatchdog();
+  const nextSegIdx = segIdx + 1;
+  if (nextSegIdx < activeSpeechJob.segments.length) {
+    activeSpeechJob.currentSegIdx = nextSegIdx;
+    dispatchCurrentSegment(activeSpeechJob, completedSeq, false);
+    return;
+  }
+
+  const nextJob = pendingSpeechQueue.shift() ?? null;
+  if (nextJob) {
+    activeSpeechJob = nextJob;
+    useSpeechStore.getState().setSpeechState({
+      speechStatus: 'playing',
+      activeSpeechId: nextJob.speechId,
+      activeSpeechOwner: nextJob.ownerId,
+      activeSpeechText: nextJob.originalText,
+      lastSpokenText: nextJob.originalText,
+      speechError: null,
+    });
+    dispatchCurrentSegment(nextJob, completedSeq, false);
+    return;
+  }
+
+  activeSpeechJob = null;
+  useSpeechStore.getState().setSpeechState({
+    speechStatus: 'completed',
+    activeSpeechId: null,
+    activeSpeechOwner: null,
+  });
+}
+
+function dispatchCurrentSegment(
+  job: SpeechUtteranceJob,
+  expectedSeq: number,
+  allowSyncThrowPropagate: boolean,
+  fallbackAttempted = false
+): boolean {
+  const segIdx = job.currentSegIdx;
+  const seg = job.segments[segIdx];
+  if (!seg) {
+    advanceQueueOrFinish(expectedSeq, job.jobId, segIdx);
+    return false;
+  }
+
+  const useFallbackEnglish = fallbackAttempted && seg.targetLocale === 'hi-IN';
+  const speakText = useFallbackEnglish ? seg.originalText : seg.speakableText;
+  const targetLocale: SpeechTargetLocale = useFallbackEnglish ? 'en-IN' : seg.targetLocale;
+  const voiceIdentifier = findBestVoiceIdentifier(targetLocale);
+
+  clearUtteranceWatchdog();
+  const estimatedMs = Math.max(4500, Math.round((speakText.length / Math.max(0.5, job.rate)) * 95) + 3500);
+  utteranceWatchdogTimer = setTimeout(() => {
+    advanceQueueOrFinish(expectedSeq, job.jobId, segIdx);
+  }, Math.min(35_000, estimatedMs));
+  unrefTimer(utteranceWatchdogTimer);
+
+  const speakOptions: Speech.SpeechOptions = {
+    language: targetLocale,
+    rate: job.rate,
+    pitch: job.pitch,
+    ...(voiceIdentifier ? { voice: voiceIdentifier } : {}),
+    onStart: () => {
+      if (expectedSeq !== activeSpeechSeq) return;
+      useSpeechStore.getState().setSpeechState({ speechStatus: 'playing' });
+    },
+    onDone: () => {
+      advanceQueueOrFinish(expectedSeq, job.jobId, segIdx);
+    },
+    onStopped: () => {
+      if (expectedSeq !== activeSpeechSeq) return;
+      clearUtteranceWatchdog();
+      const currentStatus = useSpeechStore.getState().speechStatus;
+      if (currentStatus !== 'paused') {
+        activeSpeechJob = null;
+        useSpeechStore.getState().setSpeechState({
+          speechStatus: 'stopped',
+          activeSpeechId: null,
+          activeSpeechOwner: null,
+        });
+      }
+    },
+    onError: () => {
+      if (expectedSeq !== activeSpeechSeq) return;
+      clearUtteranceWatchdog();
+      if (!fallbackAttempted && seg.targetLocale === 'hi-IN') {
+        dispatchCurrentSegment(job, expectedSeq, false, true);
+        return;
+      }
+      if (pendingSpeechQueue.length > 0 || segIdx + 1 < job.segments.length) {
+        advanceQueueOrFinish(expectedSeq, job.jobId, segIdx);
+        return;
+      }
+      activeSpeechJob = null;
+      useSpeechStore.getState().setSpeechState({
+        speechStatus: 'error',
+        activeSpeechId: null,
+        activeSpeechOwner: null,
+        speechError: 'Device spoken audio output could not play.',
+      });
+    },
+  };
+
+  try {
+    Speech.speak(speakText, speakOptions);
+    return true;
+  } catch (err) {
+    clearUtteranceWatchdog();
+    if (allowSyncThrowPropagate) {
+      throw err;
+    }
+    advanceQueueOrFinish(expectedSeq, job.jobId, segIdx);
+    return false;
+  }
+}
+
 export async function speakAccessible(
   rawText: string,
   options: {
@@ -105,6 +362,10 @@ export async function speakAccessible(
     ownerId?: string;
     force?: boolean;
     interrupt?: boolean;
+    queue?: boolean;
+    priority?: 'emergency' | 'normal';
+    dedupKey?: string;
+    bypassDedup?: boolean;
     rate?: number;
     pitch?: number;
     language?: string;
@@ -118,25 +379,103 @@ export async function speakAccessible(
   const text = normalizeParserText(rawText);
   if (!text) return false;
 
-  const speechSeq = ++activeSpeechSeq;
-  const speechId = options.id ?? `speech_${speechSeq}`;
-  const speechOwner = options.ownerId ?? null;
-  const resolvedLanguage = options.language ?? prefs.speechLanguage ?? 'en-US';
+  if (options.dedupKey && !options.bypassDedup) {
+    const now = Date.now();
+    pruneSpeechDedupMap(now);
+    const prevTs = recentSpokenDedupMap.get(options.dedupKey);
+    const isAlreadyInQueue =
+      activeSpeechJob?.dedupKey === options.dedupKey ||
+      pendingSpeechQueue.some((j) => j.dedupKey === options.dedupKey);
+    if (isAlreadyInQueue || (prevTs !== undefined && now - prevTs < SPEECH_DEDUP_WINDOW_MS)) {
+      return false;
+    }
+    recentSpokenDedupMap.set(options.dedupKey, now);
+  }
+
+  if (!voicesLoaded && typeof Speech.getAvailableVoicesAsync === 'function') {
+    await refreshAvailableSpeechVoices(false);
+  }
+
+  const explicitLang = options.language ?? prefs.speechLanguage ?? 'auto';
+  const preferredEnglish = resolveEffectiveEnglishLocale(
+    explicitLang !== 'hi-IN' ? explicitLang : 'en-IN'
+  );
+  const segments = segmentMultilingualSpeech(text, {
+    preferredEnglishLocale: preferredEnglish,
+    explicitLanguageOverride:
+      explicitLang === 'auto' ||
+      explicitLang === 'en-IN' ||
+      explicitLang === 'hi-IN' ||
+      explicitLang === 'en-GB' ||
+      explicitLang === 'en-US'
+        ? explicitLang
+        : 'auto',
+    hasHindiVoice: hasInstalledHindiVoice(),
+  });
+
+  if (segments.length === 0) return false;
+
+  const jobPriority: 'emergency' | 'normal' = options.priority ?? 'normal';
+  const shouldEnqueueOnly = options.queue === true || options.interrupt === false;
   const resolvedRate = options.rate ?? prefs.speechRate ?? 1.0;
+  const resolvedPitch = options.pitch ?? 1.0;
+  const jobId = ++nextSpeechJobId;
+  const speechId = options.id ?? `speech_${jobId}`;
+  const speechOwner = options.ownerId ?? null;
+
+  const job: SpeechUtteranceJob = {
+    jobId,
+    speechId,
+    ownerId: speechOwner,
+    priority: jobPriority,
+    originalText: text,
+    dedupKey: options.dedupKey,
+    rate: resolvedRate,
+    pitch: resolvedPitch,
+    segments,
+    currentSegIdx: 0,
+  };
+
+  if (typeof Speech.speak !== 'function') {
+    useSpeechStore.getState().setSpeechState({
+      speechStatus: 'error',
+      speechError: 'Text-to-speech playback is unavailable on this device.',
+    });
+    return false;
+  }
+
+  if (
+    shouldEnqueueOnly &&
+    activeSpeechJob !== null &&
+    !(jobPriority === 'emergency' && activeSpeechJob.priority !== 'emergency')
+  ) {
+    if (pendingSpeechQueue.length >= MAX_SPEECH_QUEUE) {
+      pendingSpeechQueue.shift();
+    }
+    if (jobPriority === 'emergency') {
+      const insertAt = pendingSpeechQueue.findIndex((j) => j.priority !== 'emergency');
+      if (insertAt === -1) pendingSpeechQueue.push(job);
+      else pendingSpeechQueue.splice(insertAt, 0, job);
+    } else {
+      pendingSpeechQueue.push(job);
+    }
+    return true;
+  }
+
+  const speechSeq = ++activeSpeechSeq;
+  if (!shouldEnqueueOnly) {
+    pendingSpeechQueue = [];
+  } else if (activeSpeechJob && jobPriority === 'emergency') {
+    pendingSpeechQueue.unshift(activeSpeechJob);
+  }
 
   try {
-    if (options.interrupt !== false && typeof Speech.stop === 'function') {
+    clearUtteranceWatchdog();
+    if (typeof Speech.stop === 'function') {
       await Speech.stop();
     }
 
-    if (typeof Speech.speak !== 'function') {
-      useSpeechStore.getState().setSpeechState({
-        speechStatus: 'error',
-        speechError: 'Text-to-speech playback is unavailable on this device.',
-      });
-      return false;
-    }
-
+    activeSpeechJob = job;
     useSpeechStore.getState().setSpeechState({
       speechStatus: 'playing',
       activeSpeechId: speechId,
@@ -146,45 +485,11 @@ export async function speakAccessible(
       speechError: null,
     });
 
-    Speech.speak(text, {
-      language: resolvedLanguage,
-      rate: resolvedRate,
-      pitch: options.pitch ?? 1.0,
-      onStart: () => {
-        if (speechSeq !== activeSpeechSeq) return;
-        useSpeechStore.getState().setSpeechState({ speechStatus: 'playing' });
-      },
-      onDone: () => {
-        if (speechSeq !== activeSpeechSeq) return;
-        useSpeechStore.getState().setSpeechState({
-          speechStatus: 'completed',
-          activeSpeechId: null,
-          activeSpeechOwner: null,
-        });
-      },
-      onStopped: () => {
-        if (speechSeq !== activeSpeechSeq) return;
-        const currentStatus = useSpeechStore.getState().speechStatus;
-        if (currentStatus !== 'paused') {
-          useSpeechStore.getState().setSpeechState({
-            speechStatus: 'stopped',
-            activeSpeechId: null,
-            activeSpeechOwner: null,
-          });
-        }
-      },
-      onError: () => {
-        if (speechSeq !== activeSpeechSeq) return;
-        useSpeechStore.getState().setSpeechState({
-          speechStatus: 'error',
-          activeSpeechId: null,
-          activeSpeechOwner: null,
-          speechError: 'Device spoken audio output could not play.',
-        });
-      },
-    });
+    dispatchCurrentSegment(job, speechSeq, true);
     return true;
   } catch {
+    activeSpeechJob = null;
+    clearUtteranceWatchdog();
     useSpeechStore.getState().setSpeechState({
       speechStatus: 'error',
       activeSpeechId: null,
@@ -247,17 +552,23 @@ export async function replayLastSpeech(options?: {
     id: store.activeSpeechId ?? undefined,
     ownerId: options?.ownerId ?? store.activeSpeechOwner ?? undefined,
     force: true,
+    bypassDedup: true,
   });
 }
 
 export async function stopSpeech(options?: { ownerId?: string }): Promise<void> {
   const store = useSpeechStore.getState();
   if (options?.ownerId) {
+    pendingSpeechQueue = pendingSpeechQueue.filter((j) => j.ownerId !== options.ownerId);
     if (store.activeSpeechOwner && store.activeSpeechOwner !== options.ownerId) {
       return;
     }
+  } else {
+    pendingSpeechQueue = [];
   }
 
+  clearUtteranceWatchdog();
+  activeSpeechJob = null;
   activeSpeechSeq += 1;
   try {
     if (typeof Speech.stop === 'function') {
@@ -343,8 +654,9 @@ export function startPushToTalkSession(handlers: {
     return () => undefined;
   }
 
-  const resolvedLocale =
-    handlers.locale ?? usePreferencesStore.getState().speechLanguage ?? 'en-US';
+  const resolvedLocale = resolveEffectiveEnglishLocale(
+    handlers.locale ?? usePreferencesStore.getState().speechLanguage
+  );
   const subs: EventSubscription[] = [
     NativeSpeechRecognizer.addListener('result', handlers.onResult as (p: never) => void),
     NativeSpeechRecognizer.addListener('error', handlers.onError as (p: never) => void),
@@ -504,7 +816,8 @@ export async function speakPromptAndWait(
   const speechSeq = ++activeSpeechSeq;
   const speechId = options.id ?? `prompt_${speechSeq}`;
   const speechOwner = options.ownerId ?? null;
-  const resolvedLanguage = prefs.speechLanguage ?? 'en-US';
+  const resolvedLanguage = resolveEffectiveEnglishLocale(prefs.speechLanguage);
+  const promptVoice = findBestVoiceIdentifier(resolvedLanguage);
   const resolvedRate = prefs.speechRate ?? 1.0;
   const echoGuardMs = options.postSpeechGuardMs ?? (Platform.OS === 'web' ? 0 : 180);
   const maxWaitMs = options.maxWaitMs ?? 2400;
@@ -598,6 +911,7 @@ export async function speakPromptAndWait(
     try {
       Speech.speak(text, {
         language: resolvedLanguage,
+        ...(promptVoice ? { voice: promptVoice } : {}),
         rate: resolvedRate,
         pitch: 1.0,
         onStart: () => {

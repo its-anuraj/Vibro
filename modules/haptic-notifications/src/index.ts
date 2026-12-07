@@ -30,6 +30,7 @@ export interface RawAndroidNotification {
   category?: string | null;
   isOngoing?: boolean;
   isGroupSummary?: boolean;
+  callDirection?: 'incoming' | 'outgoing' | 'ongoing' | 'missed' | 'ended' | 'unknown' | 'none';
   postTime: number;
   receivedAtMs: number;
   handledInBackground?: boolean;

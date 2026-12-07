@@ -35,7 +35,10 @@ object NotificationBridgeHub {
   private var observingJsEvents: Boolean = false
 
   private val recentFingerprints = ConcurrentHashMap<String, Long>()
+  private val recentContentFingerprints = ConcurrentHashMap<String, Long>()
+  private val activeCallStates = ConcurrentHashMap<String, String>()
   private const val DEDUP_WINDOW_MS = 12_000L
+  private const val CONTENT_DEDUP_WINDOW_MS = 30_000L
   private const val BG_QUEUE_GAP_MS = 240L
   private const val MAX_BG_QUEUE_MS = 10_000L
 
@@ -151,9 +154,59 @@ object NotificationBridgeHub {
     return false
   }
 
+  /**
+   * Suppresses identical (package + title + body) notifications across distinct notification keys
+   * such as Android child + group-summary double posts.
+   */
+  fun isContentDuplicateAndRecord(
+    packageName: String,
+    title: String,
+    body: String,
+    isGroupSummary: Boolean,
+    nowMs: Long = System.currentTimeMillis()
+  ): Boolean {
+    val normTitle = title.trim().lowercase()
+    val normBody = body.trim().lowercase()
+    if (normTitle.isBlank() && normBody.isBlank()) return false
+
+    if (recentContentFingerprints.size > 120) {
+      recentContentFingerprints.entries.removeIf { nowMs - it.value > CONTENT_DEDUP_WINDOW_MS * 2 }
+    }
+
+    val contentKey = "$packageName|$normTitle|$normBody"
+    val previous = recentContentFingerprints[contentKey]
+    val window = if (isGroupSummary) CONTENT_DEDUP_WINDOW_MS else 4_000L
+    if (previous != null && nowMs - previous < window) {
+      return true
+    }
+    recentContentFingerprints[contentKey] = nowMs
+    return false
+  }
+
+  fun updateCallStateAndShouldEmit(callKey: String, callDirection: String): Pair<Boolean, Boolean> {
+    val prev = activeCallStates[callKey]
+    if (activeCallStates.size > 60) {
+      activeCallStates.clear()
+    }
+    activeCallStates[callKey] = callDirection
+    val shouldCancelActiveRing =
+      prev == "incoming" && (callDirection == "ongoing" || callDirection == "ended" || callDirection == "outgoing")
+    val shouldEmit = when (callDirection) {
+      "outgoing", "ongoing", "ended", "unknown" -> false
+      "incoming", "missed" -> prev != callDirection
+      else -> true
+    }
+    return Pair(shouldEmit, shouldCancelActiveRing)
+  }
+
+  fun clearCallState(callKey: String) {
+    activeCallStates.remove(callKey)
+  }
+
   private fun classifyForBackground(
     isEmergencyHint: Boolean,
     category: String?,
+    callDirection: String?,
     packageName: String,
     title: String,
     body: String,
@@ -185,7 +238,16 @@ object NotificationBridgeHub {
       return Triple("general", null, null)
     }
 
-    if (catLower == "missed_call" || MISSED_CALL_REGEX.containsMatchIn(combined)) {
+    if (
+      callDirection == "outgoing" ||
+      callDirection == "ongoing" ||
+      callDirection == "ended" ||
+      callDirection == "unknown"
+    ) {
+      return Triple("general", null, null)
+    }
+
+    if (callDirection == "missed" || catLower == "missed_call" || MISSED_CALL_REGEX.containsMatchIn(combined)) {
       return Triple(
         "missed_call",
         "MISSED_CALL",
@@ -193,7 +255,7 @@ object NotificationBridgeHub {
       )
     }
 
-    if (catLower == "call") {
+    if (callDirection == "incoming") {
       return Triple(
         "incoming_call",
         "CALL",
@@ -292,6 +354,7 @@ object NotificationBridgeHub {
     config: NativeMonitorConfig,
     isEmergency: Boolean,
     category: String?,
+    callDirection: String? = null,
     packageName: String,
     title: String = "",
     body: String = "",
@@ -300,6 +363,7 @@ object NotificationBridgeHub {
     val (resolvedCategory, signalId, waveform) = classifyForBackground(
       isEmergencyHint = isEmergency,
       category = category,
+      callDirection = callDirection,
       packageName = packageName,
       title = title,
       body = body,

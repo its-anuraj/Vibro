@@ -103,6 +103,9 @@ export const RawNotificationPayloadSchema = z.object({
   category: z.string().max(80).nullable().optional(),
   isOngoing: z.boolean().optional().default(false),
   isGroupSummary: z.boolean().optional().default(false),
+  callDirection: z
+    .enum(['incoming', 'outgoing', 'ongoing', 'missed', 'ended', 'unknown', 'none'])
+    .optional(),
   postTime: z.number().finite().optional().default(0),
   receivedAtMs: z.number().finite().optional().default(() => Date.now()),
   handledInBackground: z.boolean().optional().default(false),

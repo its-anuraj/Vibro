@@ -152,6 +152,26 @@ function buildAccessibleSummary(
   return `${label} from ${appName}. ${headline}${detail}`.trim();
 }
 
+function formatCallerDisplay(title: string, appName: string): string {
+  const cleanTitle = title.trim();
+  const cleanApp = appName.trim();
+  if (
+    !cleanTitle ||
+    cleanTitle.toLowerCase() === cleanApp.toLowerCase() ||
+    /^(incoming call|outgoing call|ongoing call|unknown|private number|no caller id|phone|call)$/i.test(
+      cleanTitle
+    )
+  ) {
+    return 'unknown caller';
+  }
+  return cleanTitle;
+}
+
+function buildCallSummary(prefix: string, title: string, appName: string): string {
+  const caller = formatCallerDisplay(title, appName);
+  return caller === 'unknown caller' ? `${prefix} from unknown caller` : `${prefix} from ${caller}`;
+}
+
 function isOngoingOrEmptyNoise(
   raw: ValidatedRawNotification,
   androidCat: string,
@@ -252,24 +272,78 @@ function isOtpVerification(combined: string, hasCurrencyAmount: boolean): boolea
   return /\b(?:\d{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})\b/i.test(combined) || /\botp\b/i.test(combined);
 }
 
-function isMissedCall(combined: string, androidCat: string): boolean {
-  if (androidCat === 'missed_call') return true;
+function isOutgoingOngoingOrEndedCall(
+  raw: ValidatedRawNotification,
+  combined: string,
+  androidCat: string
+): boolean {
+  if (
+    raw.callDirection === 'outgoing' ||
+    raw.callDirection === 'ongoing' ||
+    raw.callDirection === 'ended'
+  ) {
+    return true;
+  }
+
+  if (
+    /\b(outgoing\s+(?:video\s+|voice\s+)?call|dialling|dialing|calling\.\.\.|ongoing\s+call|in\s+call|active\s+call|call\s+ended|ended\s+call|declined\s+call|tap\s+to\s+return\s+to\s+call)\b/i.test(
+      combined
+    )
+  ) {
+    return true;
+  }
+
+  // Dialing wording like "Calling Mom" or "Alex Calling..." (distinct from "Alex is calling")
+  if (
+    androidCat === 'call' &&
+    /\bcalling\b/i.test(combined) &&
+    !/\b(is\s+calling|are\s+calling|incoming)\b/i.test(combined)
+  ) {
+    return true;
+  }
+
+  // Ongoing timer like "00:12" inside a CATEGORY_CALL notification
+  if (androidCat === 'call' && raw.isOngoing && /\b\d{1,2}:\d{2}\b/.test(combined) && !/\bincoming\b/i.test(combined)) {
+    return true;
+  }
+
+  return false;
+}
+
+function isMissedCall(
+  raw: ValidatedRawNotification,
+  combined: string,
+  androidCat: string
+): boolean {
+  if (raw.callDirection === 'missed' || androidCat === 'missed_call') return true;
   return /\b(missed\s+(?:video\s+|voice\s+|audio\s+)?call|missed\s+\d+\s+calls?|llamada\s+perdida|appel\s+manqué|मिस्ड\s+कॉल|new\s+voicemail)\b/i.test(
     combined
   );
 }
 
-function isIncomingCall(combined: string, pkg: string, androidCat: string): boolean {
-  if (isMissedCall(combined, androidCat)) return false;
-  if (/\b(call\s+ended|declined\s+call)\b/i.test(combined)) return false;
+function isIncomingCall(
+  raw: ValidatedRawNotification,
+  combined: string,
+  pkg: string,
+  androidCat: string
+): boolean {
+  if (isMissedCall(raw, combined, androidCat)) return false;
+  if (isOutgoingOngoingOrEndedCall(raw, combined, androidCat)) return false;
 
-  if (androidCat === 'call') return true;
-  if (CALL_PACKAGES.has(pkg) && /\b(incoming|calling|ringing|video\s+call|voice\s+call)\b/i.test(combined)) {
-    return true;
-  }
-  return /\b(incoming\s+(?:video\s+|voice\s+|audio\s+)?call|is\s+calling(?:\s+you)?|incoming\s+call)\b/i.test(
-    combined
-  );
+  if (raw.callDirection === 'incoming') return true;
+  if (raw.callDirection === 'unknown') return false;
+
+  const hasExplicitIncomingHint =
+    /\b(incoming\s+(?:video\s+|voice\s+|audio\s+)?call|is\s+calling(?:\s+you)?|incoming\s+call|ringing)\b/i.test(
+      combined
+    );
+
+  if (hasExplicitIncomingHint) return true;
+
+  // Bare CATEGORY_CALL without callDirection from dialer only treated as incoming if not ongoing/dialing/ended
+  if (androidCat === 'call' && !raw.isOngoing) return true;
+  if (CALL_PACKAGES.has(pkg) && hasExplicitIncomingHint) return true;
+  return false;
 }
 
 function isPaymentOrBanking(
@@ -436,23 +510,39 @@ export function classifyIncomingNotification(
     };
   }
 
-  // 4. Missed Calls vs Active Incoming Calls (checked before general message keywords)
-  if (isMissedCall(combined, androidCat)) {
+  // 4. Outgoing / Ongoing / Ended Calls must NEVER be classified or announced as incoming calls
+  if (isMissedCall(raw, combined, androidCat)) {
     return {
       category: 'missed_call',
       signalId: 'MISSED_CALL',
       priority: PLAYBACK_PRIORITY.NAVIGATION_CALL,
-      confidence: 0.95,
+      confidence: 0.96,
       isEmergency: false,
       requiresFallback: false,
       reason: 'Recognized missed call or voicemail notification.',
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: buildAccessibleSummary('Missed call', raw.appName, normalizedTitle, normalizedBody),
+      accessibleSummary: buildCallSummary('Missed call', normalizedTitle, raw.appName),
     };
   }
 
-  if (isIncomingCall(combined, pkg, androidCat)) {
+  if (isOutgoingOngoingOrEndedCall(raw, combined, androidCat)) {
+    return {
+      category: 'general',
+      signalId: null,
+      priority: PLAYBACK_PRIORITY.GENERAL,
+      confidence: 0.94,
+      isEmergency: false,
+      requiresFallback: false,
+      isNoise: true,
+      reason: 'Outgoing, active, or ended call suppressed so it is never announced as incoming.',
+      normalizedTitle,
+      normalizedBody,
+      accessibleSummary: normalizedTitle || normalizedBody || 'Active or ended call',
+    };
+  }
+
+  if (isIncomingCall(raw, combined, pkg, androidCat)) {
     return {
       category: 'incoming_call',
       signalId: 'CALL',
@@ -463,7 +553,7 @@ export function classifyIncomingNotification(
       reason: 'Recognized active incoming call.',
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: buildAccessibleSummary('Incoming call', raw.appName, normalizedTitle, normalizedBody),
+      accessibleSummary: buildCallSummary('Incoming call', normalizedTitle, raw.appName),
     };
   }
 

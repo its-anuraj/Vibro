@@ -22,9 +22,11 @@ export const SPEECH_RATE_OPTIONS = [
 export type SpeechRateOption = (typeof SPEECH_RATE_OPTIONS)[number]['value'];
 
 export const SPEECH_LANGUAGE_OPTIONS = [
-  { label: 'English (US)', value: 'en-US' as const },
-  { label: 'English (UK)', value: 'en-GB' as const },
+  { label: 'Auto (Indian + Hindi)', value: 'auto' as const },
   { label: 'English (India)', value: 'en-IN' as const },
+  { label: 'Hindi (India)', value: 'hi-IN' as const },
+  { label: 'English (UK)', value: 'en-GB' as const },
+  { label: 'English (US)', value: 'en-US' as const },
 ] as const;
 
 export type SpeechLanguageOption = (typeof SPEECH_LANGUAGE_OPTIONS)[number]['value'];

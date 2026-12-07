@@ -1,11 +1,16 @@
 package expo.modules.hapticnotifications
 
+import android.Manifest
 import android.app.Notification
+import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.telephony.TelephonyManager
+import androidx.core.content.ContextCompat
 
 /**
  * Android NotificationListenerService bound by the system once the user grants
@@ -30,7 +35,6 @@ class HapticNotificationListenerService : NotificationListenerService() {
 
     val pkg = sbn.packageName ?: return
     if (pkg == applicationContext.packageName) {
-      // Never process our own app's notifications
       return
     }
 
@@ -46,7 +50,6 @@ class HapticNotificationListenerService : NotificationListenerService() {
     val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim() ?: ""
     val textLines = readTextLines(extras)
 
-    // Group summary notifications typically have empty text; skip empty summaries to prevent double processing
     val effectiveBody = bigText.ifBlank { text }.ifBlank { textLines.lastOrNull() ?: "" }
     if (isGroupSummary && effectiveBody.isBlank()) {
       return
@@ -81,8 +84,6 @@ class HapticNotificationListenerService : NotificationListenerService() {
       return
     }
 
-    // When monitoredPackages is empty (default automatic mode), observe all meaningful notifications.
-    // When the user explicitly selects specific apps in Settings, enforce that allowlist while keeping emergency pass-through.
     val isPackageAllowed =
       config.monitoredPackages.isEmpty() ||
         config.monitoredPackages.contains(pkg) ||
@@ -92,8 +93,37 @@ class HapticNotificationListenerService : NotificationListenerService() {
       return
     }
 
+    // Determine exact call direction using Android CallStyle, Actions, AudioManager, and TelephonyManager
+    val callDirection = resolveCallDirection(
+      notification = notification,
+      extras = extras,
+      category = category,
+      packageName = pkg,
+      title = title,
+      body = effectiveBody,
+      subText = subText,
+      isOngoing = isOngoing
+    )
+
+    if (callDirection != "none") {
+      val (shouldEmitCall, shouldCancelActive) =
+        NotificationBridgeHub.updateCallStateAndShouldEmit(sbn.key, callDirection)
+      if (shouldCancelActive) {
+        NotificationBridgeHub.cancelVibrator(applicationContext)
+      }
+      if (!shouldEmitCall) {
+        // Never announce or vibrate outgoing calls, ongoing active calls, ended calls, or duplicate ringing updates
+        return
+      }
+    }
+
+    val nowMs = System.currentTimeMillis()
     val fingerprint = "${sbn.key}|${title.lowercase()}|${effectiveBody.lowercase()}"
-    if (NotificationBridgeHub.isDuplicateAndRecord(fingerprint, System.currentTimeMillis())) {
+    if (NotificationBridgeHub.isDuplicateAndRecord(fingerprint, nowMs)) {
+      return
+    }
+
+    if (NotificationBridgeHub.isContentDuplicateAndRecord(pkg, title, effectiveBody, isGroupSummary, nowMs)) {
       return
     }
 
@@ -111,8 +141,9 @@ class HapticNotificationListenerService : NotificationListenerService() {
       "category" to category,
       "isOngoing" to isOngoing,
       "isGroupSummary" to isGroupSummary,
+      "callDirection" to callDirection,
       "postTime" to sbn.postTime,
-      "receivedAtMs" to System.currentTimeMillis(),
+      "receivedAtMs" to nowMs,
       "handledInBackground" to false
     )
 
@@ -123,6 +154,7 @@ class HapticNotificationListenerService : NotificationListenerService() {
         config = config,
         isEmergency = isCellBroadcastOrEmergency,
         category = category,
+        callDirection = callDirection,
         packageName = pkg,
         title = title,
         body = effectiveBody,
@@ -148,6 +180,8 @@ class HapticNotificationListenerService : NotificationListenerService() {
     val pkg = sbn.packageName ?: return
     if (pkg == applicationContext.packageName) return
 
+    NotificationBridgeHub.clearCallState(sbn.key)
+
     val category = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
       sbn.notification?.category
     } else {
@@ -164,9 +198,164 @@ class HapticNotificationListenerService : NotificationListenerService() {
       )
     )
 
-    // Cancel lingering call/alarm vibration immediately when answered or dismissed
     if (!dispatched && (category == Notification.CATEGORY_CALL || category == Notification.CATEGORY_ALARM)) {
       NotificationBridgeHub.cancelVibrator(applicationContext)
+    }
+  }
+
+  private fun resolveCallDirection(
+    notification: Notification,
+    extras: Bundle,
+    category: String?,
+    packageName: String,
+    title: String,
+    body: String,
+    subText: String,
+    isOngoing: Boolean
+  ): String {
+    val combined = "$title $body $subText".lowercase()
+
+    if (
+      category == "missed_call" ||
+      combined.contains("missed call") ||
+      combined.contains("missed video call") ||
+      combined.contains("missed voice call") ||
+      combined.contains("new voicemail") ||
+      combined.contains("llamada perdida")
+    ) {
+      return "missed"
+    }
+
+    if (
+      combined.contains("call ended") ||
+      combined.contains("declined call") ||
+      combined.contains("disconnected")
+    ) {
+      return "ended"
+    }
+
+    val isCallRelated =
+      category == Notification.CATEGORY_CALL ||
+        packageName.contains("dialer") ||
+        packageName.contains("incallui") ||
+        packageName.contains("telecom")
+
+    if (!isCallRelated && !combined.contains("incoming call") && !combined.contains("outgoing call")) {
+      return "none"
+    }
+
+    // 1. Android 12+ Notification.CallStyle metadata ("android.callType": 1=INCOMING, 2=ONGOING, 3=SCREENING)
+    val extraCallType = extras.getInt("android.callType", -1)
+    if (extraCallType == 2) {
+      return if (isDialingPhrase(combined)) "outgoing" else "ongoing"
+    }
+
+    // 2. Notification actions ("Answer"/"Decline" = incoming; "Hang up"/"End call"/"Mute"/"Speaker" without Answer = outgoing/ongoing)
+    val actionTitles = notification.actions?.mapNotNull { it.title?.toString()?.trim()?.lowercase() } ?: emptyList()
+    val hasAnswerAction = actionTitles.any { it.contains("answer") || it.contains("accept") }
+    val hasHangupOrOngoingAction = actionTitles.any {
+      it.contains("hang up") ||
+        it.contains("end call") ||
+        it == "end" ||
+        it.contains("mute") ||
+        it.contains("speaker") ||
+        it.contains("hold")
+    }
+
+    if (hasHangupOrOngoingAction && !hasAnswerAction) {
+      return if (isDialingPhrase(combined)) "outgoing" else "ongoing"
+    }
+
+    // 3. Explicit wording / ongoing chronometer / channel ID cues
+    val usesChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
+    val channelLower = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      (notification.channelId ?: "").lowercase()
+    } else {
+      ""
+    }
+    val hasCallTimer = Regex("""\b\d{1,2}:\d{2}\b""").containsMatchIn(combined)
+
+    if (
+      combined.contains("outgoing") ||
+      channelLower.contains("outgoing") ||
+      isDialingPhrase(combined)
+    ) {
+      return "outgoing"
+    }
+
+    if (
+      usesChronometer ||
+      hasCallTimer ||
+      combined.contains("ongoing call") ||
+      combined.contains("in call") ||
+      combined.contains("active call") ||
+      combined.contains("tap to return") ||
+      channelLower.contains("ongoing")
+    ) {
+      return "ongoing"
+    }
+
+    // 4. Native AudioManager mode (no runtime permission required)
+    val audioMode = try {
+      (applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.mode
+    } catch (_: Exception) {
+      null
+    }
+
+    // Check explicit Telephony state only if READ_PHONE_STATE was already granted
+    val telephonyState = readTelephonyCallStateIfPermitted()
+    if (telephonyState == TelephonyManager.CALL_STATE_OFFHOOK) {
+      return if (isDialingPhrase(combined)) "outgoing" else "ongoing"
+    }
+    if (audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_IN_COMMUNICATION) {
+      return if (isDialingPhrase(combined)) "outgoing" else "ongoing"
+    }
+
+    if (extraCallType == 1 || hasAnswerAction || channelLower.contains("incoming")) {
+      return "incoming"
+    }
+
+    if (
+      telephonyState == TelephonyManager.CALL_STATE_RINGING ||
+      audioMode == AudioManager.MODE_RINGTONE ||
+      combined.contains("incoming call") ||
+      combined.contains("incoming video") ||
+      combined.contains("incoming voice") ||
+      combined.contains("is calling") ||
+      combined.contains("ringing")
+    ) {
+      return "incoming"
+    }
+
+    // Ongoing notification from a dialer without Answer/Ringing confirmation is NOT a new incoming call
+    if (isOngoing) {
+      return "ongoing"
+    }
+
+    return "unknown"
+  }
+
+  private fun isDialingPhrase(combined: String): Boolean {
+    return combined.contains("dialing") ||
+      combined.contains("dialling") ||
+      combined.contains("calling") && !combined.contains("is calling") && !combined.contains("incoming") ||
+      combined.contains("connecting") ||
+      combined.contains("outgoing call")
+  }
+
+  private fun readTelephonyCallStateIfPermitted(): Int? {
+    return try {
+      val granted = ContextCompat.checkSelfPermission(
+        applicationContext,
+        Manifest.permission.READ_PHONE_STATE
+      ) == PackageManager.PERMISSION_GRANTED
+      if (!granted) return null
+      val tm = applicationContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        ?: return null
+      @Suppress("DEPRECATION")
+      tm.callState
+    } catch (_: Exception) {
+      null
     }
   }
 

@@ -13,6 +13,7 @@ import { NotificationsView } from '@/features/notifications/NotificationsView';
 import { SettingsView } from '@/features/profile/SettingsView';
 import { NotificationEventRecord } from '@/schemas/notification';
 import * as driver from '@/services/haptics/driver';
+import { useNotificationStore } from '@/store/notificationStore';
 import { usePlaybackStore } from '@/store/playbackStore';
 import { usePreferencesStore } from '@/store/preferencesStore';
 import { PLAYBACK_PRIORITY } from '@/types/haptics';
@@ -98,6 +99,8 @@ jest.mock('expo-speech-recognition', () => ({
 }));
 
 describe('Minimal Notifications UI, Consolidated Settings, Onboarding Skip & Home Cleanup', () => {
+  const origRefreshStatus = useNotificationStore.getState().refreshStatus;
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockedEvents = [];
@@ -117,9 +120,27 @@ describe('Minimal Notifications UI, Consolidated Settings, Onboarding Skip & Hom
       quietHoursEnabled: false,
       highContrastMode: false,
     });
+    const mockedStatus = {
+      ...useNotificationStore.getState().status,
+      supported: true,
+      permissionGranted: false,
+      serviceConnected: false,
+      monitoringEnabled: true,
+      backgroundHapticsEnabled: true,
+      monitoredPackages: [],
+      batteryOptimizationIgnored: false,
+    };
+    useNotificationStore.setState({
+      refreshStatus: jest.fn(async () => mockedStatus),
+      status: mockedStatus,
+    });
   });
 
-  it('keeps HomeScreen free of captured-draft banners while preserving voice/draft flow and removes tab bar top divider', async () => {
+  afterAll(() => {
+    useNotificationStore.setState({ refreshStatus: origRefreshStatus });
+  });
+
+  it('keeps HomeScreen free of captured-draft banners while preserving voice/draft flow', async () => {
     const home = await render(<HomeScreen />);
     const draftInput = home.getByLabelText('Message to translate into a haptic pattern');
     await fireEvent.changeText(draftInput, 'how are you');
@@ -127,29 +148,27 @@ describe('Minimal Notifications UI, Consolidated Settings, Onboarding Skip & Hom
     expect(home.queryByText(/into draft/i)).toBeNull();
     expect(home.getByLabelText('Translate Message')).toBeTruthy();
     expect(home.getByLabelText('Voice dictation or navigation command')).toBeTruthy();
-    home.unmount();
+  });
 
-    // Check bottom tabs borderless appearance in normal & high-contrast modes
-    const tabsNormal = await render(<TabsLayout />);
+  it('removes bottom tab bar top border and elevation shadow in standard and high-contrast modes', async () => {
+    await render(<TabsLayout />);
     const normalTabStyle = (capturedTabsScreenOptions?.tabBarStyle ?? {}) as Record<string, unknown>;
     expect(normalTabStyle.borderTopWidth).toBe(0);
     expect(normalTabStyle.borderTopColor).toBe('transparent');
     expect(normalTabStyle.elevation).toBe(0);
     expect(normalTabStyle.shadowOpacity).toBe(0);
-    tabsNormal.unmount();
+  });
 
-    await act(async () => {
-      usePreferencesStore.setState({ highContrastMode: true });
-    });
-    const tabsHc = await render(<TabsLayout />);
+  it('removes bottom tab bar top border in high-contrast mode as well', async () => {
+    usePreferencesStore.setState({ highContrastMode: true });
+    await render(<TabsLayout />);
     const hcTabStyle = (capturedTabsScreenOptions?.tabBarStyle ?? {}) as Record<string, unknown>;
     expect(hcTabStyle.borderTopWidth).toBe(0);
     expect(hcTabStyle.borderTopColor).toBe('transparent');
     expect(hcTabStyle.elevation).toBe(0);
-    tabsHc.unmount();
   });
 
-  it('renders minimal NotificationsView with only Voice control + chronological list (or clean empty state)', async () => {
+  it('renders minimal NotificationsView empty state without permission banners or filter bloat', async () => {
     const empty = await render(<NotificationsView showBack={false} />);
     expect(empty.getByText('Notifications')).toBeTruthy();
     expect(empty.getByText('Voice')).toBeTruthy();
@@ -158,7 +177,9 @@ describe('Minimal Notifications UI, Consolidated Settings, Onboarding Skip & Hom
     expect(empty.queryByText(/Battery/i)).toBeNull();
     expect(empty.queryByText(/Filter/i)).toBeNull();
     expect(empty.queryByText(/Test Spoken/i)).toBeNull();
+  });
 
+  it('renders NotificationsView chronological feed with app, title, message, conversion status, and tap-to-replay', async () => {
     mockedEvents = [
       {
         id: 'old-1',
@@ -202,17 +223,21 @@ describe('Minimal Notifications UI, Consolidated Settings, Onboarding Skip & Hom
 
     await fireEvent.press(populated.getByLabelText(/Google Pay, Paid ₹2,500/));
     await waitFor(() => expect(triggerSpy).toHaveBeenCalledTimes(1));
-    stopPlayback('idle');
+    await act(async () => {
+      stopPlayback('idle');
+    });
     triggerSpy.mockRestore();
   });
 
-  it('consolidates notification settings in SettingsView and keeps Skip optional on OnboardingPermissionsScreen', async () => {
+  it('keeps Skip optional on OnboardingPermissionsScreen without blocking onboarding', async () => {
     const onboarding = await render(<OnboardingPermissionsScreen />);
     expect(onboarding.getByText('Start Using Vibro')).toBeTruthy();
     expect(onboarding.getByText('Skip for Now')).toBeTruthy();
     await fireEvent.press(onboarding.getByText('Skip for Now'));
     expect(mockReplace).toHaveBeenCalledWith('/(tabs)');
+  });
 
+  it('consolidates notification access, automatic notifications, intensity, quiet hours, and app selection in SettingsView', async () => {
     const settings = await render(<SettingsView showBack={false} />);
     expect(settings.getByText('Notification Alerts')).toBeTruthy();
     expect(settings.getByLabelText('Automatic Haptic Notifications')).toBeTruthy();

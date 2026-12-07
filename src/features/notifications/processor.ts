@@ -23,7 +23,11 @@ import {
   RawNotificationPayloadSchema,
   ValidatedRawNotification,
 } from '@/schemas/notification';
-import { speakAccessible } from '@/services/voice/speechService';
+import {
+  recordNotificationSpeechDedup,
+  speakAccessible,
+  stopSpeech,
+} from '@/services/voice/speechService';
 import { useNotificationStore } from '@/store/notificationStore';
 import { usePlaybackStore } from '@/store/playbackStore';
 import { usePreferencesStore } from '@/store/preferencesStore';
@@ -38,11 +42,14 @@ import {
 } from '../../../modules/haptic-notifications/src';
 
 const DEDUP_WINDOW_MS = 15_000;
+const CONTENT_DEDUP_WINDOW_MS = 35_000;
 const MAX_DEDUP_CACHE_SIZE = 120;
 const BODY_PREVIEW_MAX_LEN = 160;
 
 const recentNotificationMap = new Map<string, number>();
+const recentContentMap = new Map<string, number>();
 const activeAlertKeys = new Map<string, { category: NotificationCategory }>();
+const activeCallDirections = new Map<string, string>();
 
 export interface NotificationProcessorDeps {
   nowMs?: () => number;
@@ -76,12 +83,18 @@ export interface ProcessNotificationResult {
 
 export function resetNotificationProcessorState(): void {
   recentNotificationMap.clear();
+  recentContentMap.clear();
   activeAlertKeys.clear();
+  activeCallDirections.clear();
   sharedNavigationTracker.reset();
 }
 
 function buildDedupFingerprint(raw: ValidatedRawNotification, c: NotificationClassification): string {
   return `${raw.notificationKey}|${c.normalizedTitle}|${c.normalizedBody}`;
+}
+
+function buildContentFingerprint(raw: ValidatedRawNotification, c: NotificationClassification): string {
+  return `${raw.packageName}|${c.normalizedTitle.toLowerCase()}|${c.normalizedBody.toLowerCase()}`;
 }
 
 function pruneOldDedupEntries(now: number): void {
@@ -90,10 +103,20 @@ function pruneOldDedupEntries(now: number): void {
       recentNotificationMap.delete(key);
     }
   }
+  for (const [key, seenAt] of recentContentMap.entries()) {
+    if (now - seenAt > CONTENT_DEDUP_WINDOW_MS * 2) {
+      recentContentMap.delete(key);
+    }
+  }
   while (recentNotificationMap.size > MAX_DEDUP_CACHE_SIZE) {
     const oldestKey = recentNotificationMap.keys().next().value;
     if (!oldestKey) break;
     recentNotificationMap.delete(oldestKey);
+  }
+  while (recentContentMap.size > MAX_DEDUP_CACHE_SIZE) {
+    const oldestKey = recentContentMap.keys().next().value;
+    if (!oldestKey) break;
+    recentContentMap.delete(oldestKey);
   }
 }
 
@@ -158,6 +181,45 @@ export async function processIncomingNotification(
 
   const raw = parsed.data;
   const classification = classifyIncomingNotification(raw);
+  const stopHapticsEarly = deps.stopHaptics ?? stopPlayback;
+
+  // Handle rapid call-state updates on the same notificationKey (incoming -> ongoing/outgoing/ended, or duplicate ring ticks)
+  if (raw.callDirection && raw.callDirection !== 'none') {
+    const prevCallDir = activeCallDirections.get(raw.notificationKey);
+    activeCallDirections.set(raw.notificationKey, raw.callDirection);
+    if (
+      prevCallDir === 'incoming' &&
+      (raw.callDirection === 'ongoing' || raw.callDirection === 'ended' || raw.callDirection === 'outgoing')
+    ) {
+      if (deps.stopHaptics) {
+        stopHapticsEarly('stopped');
+      } else {
+        stopPlayback('stopped', { onlyIfSourceIn: ['notification'] });
+      }
+      void stopSpeech({ ownerId: 'notification_auto' });
+      activeAlertKeys.delete(raw.notificationKey);
+    }
+    if (prevCallDir === raw.callDirection && (raw.callDirection === 'incoming' || raw.callDirection === 'missed')) {
+      return {
+        outcome: 'deduplicated',
+        classification,
+        deliveryStatus: 'deduplicated',
+      };
+    }
+  } else if (
+    classification.isNoise &&
+    raw.category?.toLowerCase() === 'call' &&
+    activeCallDirections.get(raw.notificationKey) === 'incoming'
+  ) {
+    activeCallDirections.set(raw.notificationKey, 'ongoing');
+    if (deps.stopHaptics) {
+      stopHapticsEarly('stopped');
+    } else {
+      stopPlayback('stopped', { onlyIfSourceIn: ['notification'] });
+    }
+    void stopSpeech({ ownerId: 'notification_auto' });
+    activeAlertKeys.delete(raw.notificationKey);
+  }
 
   if (
     raw.isGroupSummary &&
@@ -179,13 +241,17 @@ export async function processIncomingNotification(
   const now = deps.nowMs?.() ?? Date.now();
   const isNavCategory = classification.category === 'navigation' && Boolean(classification.navigation);
   const fingerprint = buildDedupFingerprint(raw, classification);
+  const contentFingerprint = buildContentFingerprint(raw, classification);
   const previousSeenAt = recentNotificationMap.get(fingerprint);
+  const previousContentSeenAt = recentContentMap.get(contentFingerprint);
 
   if (
     !raw.handledInBackground &&
     !isNavCategory &&
-    previousSeenAt !== undefined &&
-    now - previousSeenAt < DEDUP_WINDOW_MS
+    ((previousSeenAt !== undefined && now - previousSeenAt < DEDUP_WINDOW_MS) ||
+      (raw.isGroupSummary &&
+        previousContentSeenAt !== undefined &&
+        now - previousContentSeenAt < CONTENT_DEDUP_WINDOW_MS))
   ) {
     return {
       outcome: 'deduplicated',
@@ -195,20 +261,44 @@ export async function processIncomingNotification(
   }
 
   recentNotificationMap.set(fingerprint, now);
+  if (classification.normalizedTitle || classification.normalizedBody) {
+    recentContentMap.set(contentFingerprint, now);
+  }
   pruneOldDedupEntries(now);
+
+  const prefs = usePreferencesStore.getState();
+  const isImportantCategory =
+    classification.isEmergency ||
+    classification.category === 'incoming_call' ||
+    classification.category === 'missed_call' ||
+    classification.category === 'otp' ||
+    classification.category === 'payment' ||
+    classification.category === 'important_message';
 
   const saveEvent = deps.saveEvent ?? ((entry) => notificationRepository.add(entry));
   const playSignal = deps.playSignal ?? playStandardSignal;
   const playPatternFn = deps.playPattern ?? playEnginePattern;
   const stopHapticsFn = deps.stopHaptics ?? stopPlayback;
   const announce = deps.announce ?? defaultAnnounce;
-  const speak = deps.speak ?? ((text) => speakAccessible(text, { force: false }));
+  const speak =
+    deps.speak ??
+    ((text: string) =>
+      speakAccessible(text, {
+        id: `notif_${raw.notificationKey}`,
+        ownerId: 'notification_auto',
+        force: Boolean(prefs.autoSpeakImportant && isImportantCategory),
+        queue: true,
+        interrupt: false,
+        priority: classification.isEmergency ? 'emergency' : 'normal',
+        dedupKey: contentFingerprint,
+      }));
   const navTracker = deps.navTracker ?? sharedNavigationTracker;
   const receivedAt = new Date(
     raw.receivedAtMs > 0 ? raw.receivedAtMs : raw.postTime > 0 ? raw.postTime : now
   ).toISOString();
 
   if (raw.handledInBackground) {
+    recordNotificationSpeechDedup(contentFingerprint, now);
     const deliveryStatus = parseBackgroundStatus(raw.backgroundDeliveryStatus);
     const record = await saveEvent({
       notificationKey: raw.notificationKey,
@@ -319,8 +409,10 @@ export async function processIncomingNotification(
       await speak(classification.accessibleSummary);
     } else {
       deliveryStatus = inferNonPlayedDeliveryStatus();
-      if (deliveryStatus === 'fallback_uncertain') {
+      if (deliveryStatus === 'fallback_uncertain' || deliveryStatus === 'queued') {
         announce(classification.accessibleSummary);
+      }
+      if (deliveryStatus !== 'muted_quiet_hours' || classification.isEmergency) {
         await speak(classification.accessibleSummary);
       }
     }
@@ -383,11 +475,13 @@ export async function handleNotificationRemoved(
     } else {
       stopPlayback('stopped', { onlyIfSourceIn: ['notification', 'navigation'] });
     }
+    void stopSpeech({ ownerId: 'notification_auto' });
     if (tracked?.category === 'navigation' || categoryLower === 'navigation') {
       (deps.navTracker ?? sharedNavigationTracker).reset();
     }
   }
   activeAlertKeys.delete(removed.notificationKey);
+  activeCallDirections.delete(removed.notificationKey);
 
   const markDismissed =
     deps.markDismissed ?? ((key) => notificationRepository.markDismissedByKey(key));

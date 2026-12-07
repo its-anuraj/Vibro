@@ -67,7 +67,7 @@ const DEFAULT_PREFS = {
   autoSpeakImportant: false,
   voiceInputEnabled: true,
   speechRate: 1.0 as SpeechRateOption,
-  speechLanguage: 'en-US' as SpeechLanguageOption,
+  speechLanguage: 'auto' as SpeechLanguageOption,
   reducedMotion: false,
   hapticPreviewEnabled: true,
   accessibilityProfile: 'standard' as AccessibilityProfile,
@@ -107,7 +107,7 @@ function sanitizeSpeechLanguage(val: unknown): SpeechLanguageOption {
   if (typeof val === 'string' && allowed.includes(val)) {
     return val as SpeechLanguageOption;
   }
-  return 'en-US';
+  return 'auto';
 }
 
 function sanitizeProfile(val: unknown): AccessibilityProfile {
