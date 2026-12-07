@@ -207,7 +207,7 @@ export default function CustomPatternEditorScreen() {
         </View>
 
         {/* Interactive Pulse Timeline Builder */}
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-standard">
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <View className="flex-row items-center justify-between gap-compact">
             <Text className="font-headline text-headline-sm text-on-surface">Pulse Timeline</Text>
             <Text
@@ -228,8 +228,13 @@ export default function CustomPatternEditorScreen() {
           />
 
           {selectedSegment !== null && selectedIndex !== null ? (
-            <View className="bg-pale-mint border border-border rounded-sm p-compact flex-row items-center justify-between gap-sm">
-              <Text className="font-label text-label-sm text-on-surface flex-1">
+            <View className="bg-pale-mint border border-border rounded-sm px-compact py-sm flex-row items-center justify-between gap-sm">
+              <Text
+                className="font-label text-label-sm text-on-surface flex-1"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
+              >
                 Selected: {selectedSegment.type === 'pulse' ? 'Pulse' : 'Pause'} (
                 {selectedSegment.durationMs}ms)
               </Text>
@@ -237,45 +242,68 @@ export default function CustomPatternEditorScreen() {
                 onPress={() => updateSegmentDuration(selectedIndex, -30)}
                 accessibilityRole="button"
                 accessibilityLabel="Shorten segment by 30 milliseconds"
-                className="min-h-11 px-compact rounded-sm bg-pure-white border border-border justify-center"
+                className="min-h-11 px-sm rounded-sm bg-pure-white border border-border justify-center items-center shrink-0"
               >
-                <Text className="font-label-bold text-label-sm text-primary">-30ms</Text>
+                <Text className="font-label-bold text-label-sm text-primary" numberOfLines={1}>
+                  -30ms
+                </Text>
               </Pressable>
               <Pressable
                 onPress={() => updateSegmentDuration(selectedIndex, 30)}
                 accessibilityRole="button"
                 accessibilityLabel="Lengthen segment by 30 milliseconds"
-                className="min-h-11 px-compact rounded-sm bg-pure-white border border-border justify-center"
+                className="min-h-11 px-sm rounded-sm bg-pure-white border border-border justify-center items-center shrink-0"
               >
-                <Text className="font-label-bold text-label-sm text-primary">+30ms</Text>
+                <Text className="font-label-bold text-label-sm text-primary" numberOfLines={1}>
+                  +30ms
+                </Text>
               </Pressable>
             </View>
           ) : null}
 
-          <View className="flex-row gap-sm">
+          <View className="flex-row gap-xs">
             <Pressable
               onPress={() => handleAddSegment('short')}
               accessibilityRole="button"
               accessibilityLabel="Add short pulse"
-              className="flex-1 min-h-11 rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
+              className="flex-1 min-h-11 px-xs rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
             >
-              <Text className="font-label-bold text-label-sm text-on-soft-mint">+ Short</Text>
+              <Text
+                className="font-label-bold text-label-sm text-on-soft-mint text-center"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
+                + Short
+              </Text>
             </Pressable>
             <Pressable
               onPress={() => handleAddSegment('long')}
               accessibilityRole="button"
               accessibilityLabel="Add long pulse"
-              className="flex-1 min-h-11 rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
+              className="flex-1 min-h-11 px-xs rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
             >
-              <Text className="font-label-bold text-label-sm text-on-soft-mint">+ Long</Text>
+              <Text
+                className="font-label-bold text-label-sm text-on-soft-mint text-center"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
+                + Long
+              </Text>
             </Pressable>
             <Pressable
               onPress={() => handleAddSegment('pause')}
               accessibilityRole="button"
               accessibilityLabel="Add pause"
-              className="flex-1 min-h-11 rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
+              className="flex-1 min-h-11 px-xs rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
             >
-              <Text className="font-label-bold text-label-sm text-on-surface-variant">
+              <Text
+                className="font-label-bold text-label-sm text-on-surface-variant text-center"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
                 + Pause
               </Text>
             </Pressable>
@@ -286,9 +314,16 @@ export default function CustomPatternEditorScreen() {
               }}
               accessibilityRole="button"
               accessibilityLabel="Remove selected or last segment"
-              className="flex-1 min-h-11 rounded-input bg-pure-white border border-border items-center justify-center active:bg-soft-sky"
+              className="flex-1 min-h-11 px-xs rounded-input bg-pure-white border border-border items-center justify-center active:bg-soft-sky"
             >
-              <Text className="font-label-bold text-label-sm text-on-surface-variant">Remove</Text>
+              <Text
+                className="font-label-bold text-label-sm text-on-surface-variant text-center"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
+                Remove
+              </Text>
             </Pressable>
           </View>
 
@@ -305,14 +340,17 @@ export default function CustomPatternEditorScreen() {
                     <Pressable
                       key={p}
                       onPress={() => setDurationPreset(p)}
-                      className={`flex-1 min-h-11 rounded-sm border items-center justify-center ${
+                      className={`flex-1 min-h-11 px-xs rounded-sm border items-center justify-center ${
                         active
                           ? 'bg-soft-mint border-primary'
                           : 'bg-pure-white border-border'
                       }`}
                     >
                       <Text
-                        className={`font-label text-label-xs ${
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.8}
+                        className={`font-label text-label-xs text-center ${
                           active ? 'text-on-soft-mint' : 'text-on-surface-variant'
                         }`}
                       >
@@ -335,14 +373,17 @@ export default function CustomPatternEditorScreen() {
                     <Pressable
                       key={cnt}
                       onPress={() => setRepeatCount(cnt)}
-                      className={`flex-1 min-h-11 rounded-sm border items-center justify-center ${
+                      className={`flex-1 min-h-11 px-xs rounded-sm border items-center justify-center ${
                         active
                           ? 'bg-soft-mint border-primary'
                           : 'bg-pure-white border-border'
                       }`}
                     >
                       <Text
-                        className={`font-label text-label-sm ${
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.85}
+                        className={`font-label text-label-sm text-center ${
                           active ? 'text-on-soft-mint' : 'text-on-surface-variant'
                         }`}
                         style={{ fontVariant: ['tabular-nums'] }}

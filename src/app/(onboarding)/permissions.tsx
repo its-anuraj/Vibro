@@ -58,11 +58,11 @@ export default function OnboardingPermissionsScreen() {
         showBack
       />
 
-      <View className="px-section gap-section flex-1 justify-between pb-lg">
-        <View className="gap-standard">
-          <View className="bg-pure-white border border-border rounded-md p-section gap-compact">
+      <View className="px-section gap-standard flex-1 justify-between pb-compact">
+        <View className="gap-compact">
+          <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
             <View className="flex-row items-center gap-compact">
-              <View className="w-11 h-11 rounded-sm bg-soft-mint items-center justify-center">
+              <View className="w-11 h-11 rounded-sm bg-soft-mint items-center justify-center shrink-0">
                 <MaterialIcons name="smartphone" size={22} color={Colors.primary} />
               </View>
               <View className="flex-1">

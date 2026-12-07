@@ -57,7 +57,7 @@ export default function OnboardingWelcomeScreen() {
 
   return (
     <ScreenContainer showOfflineBanner={false}>
-      <View className="flex-1 px-section py-lg justify-between">
+      <View className="flex-1 px-section py-compact justify-between">
         <View className="flex-row items-center justify-between">
           <View className="px-compact py-minimal rounded-full bg-soft-mint">
             <Text className="font-label text-label-sm text-on-soft-mint">{slide.badge}</Text>
@@ -72,9 +72,9 @@ export default function OnboardingWelcomeScreen() {
           </Pressable>
         </View>
 
-        <View className="bg-pure-white border border-border rounded-lg p-lg gap-standard items-center">
-          <View className="w-20 h-20 rounded-full bg-soft-mint border border-border items-center justify-center">
-            <MaterialIcons name={slide.icon} size={36} color={Colors.primary} />
+        <View className="bg-pure-white border border-border rounded-lg p-section gap-compact items-center">
+          <View className="w-16 h-16 rounded-full bg-soft-mint border border-border items-center justify-center">
+            <MaterialIcons name={slide.icon} size={30} color={Colors.primary} />
           </View>
           <Text className="font-headline text-headline-lg text-on-surface text-center">
             {slide.title}
@@ -110,7 +110,7 @@ export default function OnboardingWelcomeScreen() {
                     onPress={() => void applyAccessibilityProfile(id)}
                     accessibilityRole="radio"
                     accessibilityState={{ checked: selected }}
-                    className={`min-h-10 px-compact py-minimal rounded-full border justify-center ${
+                    className={`min-h-11 px-compact py-xs rounded-full border justify-center ${
                       selected
                         ? 'bg-primary border-primary'
                         : 'bg-surface border-border active:bg-pale-mint'

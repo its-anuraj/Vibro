@@ -100,8 +100,8 @@ export default function PatternDetailScreen() {
         badgeTone={pattern.isCustom ? 'sky' : 'mint'}
       />
 
-      <View className="px-section gap-section">
-        <View className="bg-pure-white border border-border rounded-md p-section gap-standard">
+      <View className="px-section gap-standard">
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <View className="flex-row items-start justify-between gap-compact">
             <View className="flex-1 gap-minimal">
               <Text className="font-label text-label-sm text-primary">{pattern.category}</Text>
@@ -112,7 +112,7 @@ export default function PatternDetailScreen() {
                 {pattern.meaning}
               </Text>
             </View>
-            <View className="w-12 h-12 rounded-md bg-soft-mint items-center justify-center">
+            <View className="w-11 h-11 rounded-md bg-soft-mint items-center justify-center shrink-0">
               <MaterialIcons
                 name={(pattern.isCustom ? 'tune' : 'vibration') as never}
                 size={24}
@@ -124,29 +124,49 @@ export default function PatternDetailScreen() {
           {!pattern.isCustom ? (
             <View className="gap-sm pt-sm border-t border-border">
               <View className="flex-row gap-sm">
-                <View className="flex-1 bg-pale-mint rounded-sm p-compact gap-minimal">
+                <View className="flex-1 bg-pale-mint rounded-sm px-compact py-sm gap-minimal">
                   <Text className="font-label text-label-xs text-on-surface-variant">Event</Text>
-                  <Text className="font-label-bold text-label-md text-on-surface" numberOfLines={1}>
+                  <Text
+                    className="font-label-bold text-label-md text-on-surface"
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
                     {EVENT_METADATA[pattern.semantic.eventType].label}
                   </Text>
                 </View>
-                <View className="flex-1 bg-pale-mint rounded-sm p-compact gap-minimal">
+                <View className="flex-1 bg-pale-mint rounded-sm px-compact py-sm gap-minimal">
                   <Text className="font-label text-label-xs text-on-surface-variant">Direction</Text>
-                  <Text className="font-label-bold text-label-md text-on-surface" numberOfLines={1}>
+                  <Text
+                    className="font-label-bold text-label-md text-on-surface"
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
                     {DIRECTION_LABELS[pattern.semantic.direction]}
                   </Text>
                 </View>
               </View>
               <View className="flex-row gap-sm">
-                <View className="flex-1 bg-pale-mint rounded-sm p-compact gap-minimal">
+                <View className="flex-1 bg-pale-mint rounded-sm px-compact py-sm gap-minimal">
                   <Text className="font-label text-label-xs text-on-surface-variant">Urgency</Text>
-                  <Text className="font-label-bold text-label-md text-on-surface" numberOfLines={1}>
+                  <Text
+                    className="font-label-bold text-label-md text-on-surface"
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
                     {URGENCY_LABELS[pattern.semantic.urgency]}
                   </Text>
                 </View>
-                <View className="flex-1 bg-pale-mint rounded-sm p-compact gap-minimal">
+                <View className="flex-1 bg-pale-mint rounded-sm px-compact py-sm gap-minimal">
                   <Text className="font-label text-label-xs text-on-surface-variant">Distance</Text>
-                  <Text className="font-label-bold text-label-md text-on-surface" numberOfLines={1}>
+                  <Text
+                    className="font-label-bold text-label-md text-on-surface"
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
                     {DISTANCE_LABELS[pattern.semantic.distance]}
                   </Text>
                 </View>
@@ -155,7 +175,7 @@ export default function PatternDetailScreen() {
           ) : null}
         </View>
 
-        <View className="bg-pure-white border border-border rounded-md p-section gap-standard">
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <View className="flex-row items-center justify-between">
             <Text className="font-headline text-headline-sm text-on-surface">Pulse Timeline</Text>
             <Text
@@ -171,7 +191,7 @@ export default function PatternDetailScreen() {
             activeSegmentIndex={isPlaying ? activeSegmentIndex : null}
           />
 
-          <View className="bg-pale-mint rounded-sm px-standard py-compact">
+          <View className="bg-pale-mint rounded-sm px-compact py-sm">
             <Text className="font-body text-body-md text-on-surface">
               {pattern.pulseSequenceText}
             </Text>

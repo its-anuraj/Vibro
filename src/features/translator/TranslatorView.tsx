@@ -133,7 +133,7 @@ export function TranslatorView({ showBack = false }: { showBack?: boolean }) {
         singleLineTitle
       />
 
-      <View className="px-section gap-section">
+      <View className="px-section gap-standard">
         <MessageInput
           value={messageInput}
           onChangeText={(txt) => {

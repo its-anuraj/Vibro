@@ -99,12 +99,12 @@ export default function ProfileScreen() {
         badgeTone={isSignedIn ? 'mint' : 'sky'}
       />
 
-      <View className="px-section gap-section">
+      <View className="px-section gap-standard">
         {/* Identity Card */}
-        <View className="bg-pure-white border border-border rounded-md p-section gap-standard">
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <View className="flex-row items-center gap-compact">
-            <View className="w-14 h-14 rounded-full bg-soft-mint border border-border items-center justify-center">
-              <MaterialIcons name="person" size={28} color={Colors.primary} />
+            <View className="w-12 h-12 rounded-full bg-soft-mint border border-border items-center justify-center shrink-0">
+              <MaterialIcons name="person" size={24} color={Colors.primary} />
             </View>
             <View className="flex-1">
               <Text className="font-headline text-headline-md text-on-surface">
@@ -163,48 +163,68 @@ export default function ProfileScreen() {
         {/* Local Stats */}
         <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <Text className="font-headline text-headline-sm text-on-surface">Your Activity</Text>
-          <View className="flex-row gap-sm">
-            <View className="flex-1 bg-pale-mint rounded-sm p-compact items-center">
+          <View className="flex-row gap-xs">
+            <View className="flex-1 bg-pale-mint rounded-sm px-xs py-sm items-center">
               <Text
                 className="font-headline text-headline-md text-primary"
                 style={{ fontVariant: ['tabular-nums'] }}
               >
                 {history.length}
               </Text>
-              <Text className="font-label text-label-xs text-on-surface-variant" numberOfLines={1}>
+              <Text
+                className="font-label text-label-xs text-on-surface-variant text-center"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
                 History
               </Text>
             </View>
-            <View className="flex-1 bg-pale-mint rounded-sm p-compact items-center">
+            <View className="flex-1 bg-pale-mint rounded-sm px-xs py-sm items-center">
               <Text
                 className="font-headline text-headline-md text-primary"
                 style={{ fontVariant: ['tabular-nums'] }}
               >
                 {customPatterns.length}
               </Text>
-              <Text className="font-label text-label-xs text-on-surface-variant" numberOfLines={1}>
+              <Text
+                className="font-label text-label-xs text-on-surface-variant text-center"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
                 Custom
               </Text>
             </View>
-            <View className="flex-1 bg-pale-mint rounded-sm p-compact items-center">
+            <View className="flex-1 bg-pale-mint rounded-sm px-xs py-sm items-center">
               <Text
                 className="font-headline text-headline-md text-primary"
                 style={{ fontVariant: ['tabular-nums'] }}
               >
                 {favoriteIds.length}
               </Text>
-              <Text className="font-label text-label-xs text-on-surface-variant" numberOfLines={1}>
+              <Text
+                className="font-label text-label-xs text-on-surface-variant text-center"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
                 Saved
               </Text>
             </View>
-            <View className="flex-1 bg-pale-mint rounded-sm p-compact items-center">
+            <View className="flex-1 bg-pale-mint rounded-sm px-xs py-sm items-center">
               <Text
                 className="font-headline text-headline-md text-primary"
                 style={{ fontVariant: ['tabular-nums'] }}
               >
                 {analytics.totalSessions}
               </Text>
-              <Text className="font-label text-label-xs text-on-surface-variant" numberOfLines={1}>
+              <Text
+                className="font-label text-label-xs text-on-surface-variant text-center"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
                 Quizzes
               </Text>
             </View>
@@ -254,11 +274,11 @@ export default function ProfileScreen() {
           <Pressable
             onPress={() => router.push('/profile/settings')}
             accessibilityRole="button"
-            className="p-standard flex-row items-center justify-between border-b border-border active:bg-pale-mint"
+            className="px-standard py-compact flex-row items-center justify-between gap-sm border-b border-border active:bg-pale-mint"
           >
-            <View className="flex-row items-center gap-compact">
+            <View className="flex-row items-center gap-compact flex-1">
               <MaterialIcons name="tune" size={20} color={Colors.primary} />
-              <Text className="font-label-bold text-label-lg text-on-surface">
+              <Text className="font-label-bold text-label-lg text-on-surface flex-1">
                 Haptic & Accessibility Settings
               </Text>
             </View>
@@ -268,11 +288,11 @@ export default function ProfileScreen() {
           <Pressable
             onPress={() => router.push('/patterns/custom')}
             accessibilityRole="button"
-            className="p-standard flex-row items-center justify-between border-b border-border active:bg-pale-mint"
+            className="px-standard py-compact flex-row items-center justify-between gap-sm border-b border-border active:bg-pale-mint"
           >
-            <View className="flex-row items-center gap-compact">
+            <View className="flex-row items-center gap-compact flex-1">
               <MaterialIcons name="vibration" size={20} color={Colors.primary} />
-              <Text className="font-label-bold text-label-lg text-on-surface">
+              <Text className="font-label-bold text-label-lg text-on-surface flex-1">
                 Manage Custom Patterns
               </Text>
             </View>
@@ -282,11 +302,11 @@ export default function ProfileScreen() {
           <Pressable
             onPress={() => setConfirmClearOpen(true)}
             accessibilityRole="button"
-            className="p-standard flex-row items-center justify-between active:bg-soft-sky"
+            className="px-standard py-compact flex-row items-center justify-between gap-sm active:bg-soft-sky"
           >
-            <View className="flex-row items-center gap-compact">
+            <View className="flex-row items-center gap-compact flex-1">
               <MaterialIcons name="delete-outline" size={20} color={Colors.error} />
-              <Text className="font-label-bold text-label-lg text-error">
+              <Text className="font-label-bold text-label-lg text-error flex-1">
                 Clear Local Device Data
               </Text>
             </View>

@@ -21,7 +21,8 @@ export function InputField({
       <TextInput
         placeholderTextColor={Colors.mutedText}
         accessibilityLabel={label}
-        className={`w-full min-h-12 px-standard py-compact rounded-input bg-surface border font-body text-body-md text-on-surface ${
+        textAlignVertical={rest.multiline ? 'top' : 'center'}
+        className={`w-full min-h-12 px-standard py-sm rounded-input bg-surface border font-body text-body-md text-on-surface ${
           error ? 'border-error' : 'border-border'
         }`}
         {...rest}
@@ -91,11 +92,11 @@ export function MessageInput({
         placeholder={placeholder}
         placeholderTextColor={Colors.mutedText}
         multiline
-        numberOfLines={4}
+        numberOfLines={3}
         maxLength={maxLength}
         textAlignVertical="top"
         accessibilityLabel={label}
-        className={`w-full min-h-[108px] p-standard rounded-input bg-surface border font-body text-body-md text-on-surface ${
+        className={`w-full min-h-[82px] px-standard py-compact rounded-input bg-surface border font-body text-body-md text-on-surface ${
           error ? 'border-error' : 'border-border'
         }`}
       />

@@ -162,7 +162,7 @@ export default function HistoryScreen() {
       <View className="px-section flex-1 gap-compact">
         <View className="flex-row items-center gap-xs">
           <View className="relative flex-1 justify-center">
-            <View className="absolute left-3 z-10">
+            <View className="absolute left-3 z-10" pointerEvents="none">
               <MaterialIcons name="search" size={20} color={Colors.onSurfaceVariant} />
             </View>
             <TextInput
@@ -171,7 +171,8 @@ export default function HistoryScreen() {
               placeholder="Search messages or event types..."
               placeholderTextColor={Colors.mutedText}
               accessibilityLabel="Search history"
-              className="w-full min-h-12 pl-10 pr-10 py-compact rounded-input bg-pure-white border border-border font-body text-body-md text-on-surface"
+              textAlignVertical="center"
+              className="w-full min-h-11 pl-10 pr-12 py-sm rounded-input bg-pure-white border border-border font-body text-body-md text-on-surface"
             />
             {search.length > 0 ? (
               <View className="absolute right-1">
@@ -216,7 +217,7 @@ export default function HistoryScreen() {
                   onPress={() => handleOpenResult(item)}
                   accessibilityRole="button"
                   accessibilityLabel={`History entry: ${item.originalMessage}`}
-                  className="bg-pure-white border border-border rounded-md p-standard flex-row items-center justify-between gap-compact active:bg-pale-mint"
+                  className="bg-pure-white border border-border rounded-md px-standard py-compact flex-row items-center justify-between gap-sm active:bg-pale-mint"
                 >
                   <View className="flex-1 gap-minimal">
                     <Text

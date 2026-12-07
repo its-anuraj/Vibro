@@ -157,9 +157,9 @@ export default function HapticResultScreen() {
         badgeTone={generatedPattern.playable ? 'mint' : 'warning'}
       />
 
-      <View className="px-section gap-section">
+      <View className="px-section gap-standard">
         {/* Pattern Identity & Semantic Attributes */}
-        <View className="bg-pure-white border border-border rounded-md p-section gap-standard">
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <View className="flex-row items-start justify-between gap-compact">
             <View className="flex-1 gap-minimal">
               <Text className="font-label text-label-sm text-primary">
@@ -172,7 +172,7 @@ export default function HapticResultScreen() {
                 {generatedPattern.description}
               </Text>
             </View>
-            <View className="w-12 h-12 rounded-md bg-soft-mint items-center justify-center">
+            <View className="w-11 h-11 rounded-md bg-soft-mint items-center justify-center shrink-0">
               <MaterialIcons
                 name={getNavigationIconName(generatedPattern.semantic) as never}
                 size={24}
@@ -197,7 +197,7 @@ export default function HapticResultScreen() {
               mappedOutcome.semanticSummaryChips.map((chip) => (
                 <View
                   key={chip.label}
-                  className="flex-1 min-w-[44%] bg-pale-mint rounded-sm p-compact gap-minimal"
+                  className="flex-1 min-w-[44%] bg-pale-mint rounded-sm px-compact py-sm gap-minimal"
                 >
                   <Text className="font-label text-label-sm text-on-surface-variant">
                     {chip.label}
@@ -209,27 +209,27 @@ export default function HapticResultScreen() {
               ))
             ) : (
               <>
-                <View className="flex-1 bg-pale-mint rounded-sm p-compact gap-minimal">
+                <View className="flex-1 bg-pale-mint rounded-sm px-compact py-sm gap-minimal">
                   <Text className="font-label text-label-sm text-on-surface-variant">
                     Direction
                   </Text>
-                  <Text className="font-label-bold text-label-lg text-on-surface">
+                  <Text className="font-label-bold text-label-md text-on-surface" numberOfLines={1}>
                     {DIRECTION_LABELS[generatedPattern.semantic.direction]}
                   </Text>
                 </View>
-                <View className="flex-1 bg-pale-mint rounded-sm p-compact gap-minimal">
+                <View className="flex-1 bg-pale-mint rounded-sm px-compact py-sm gap-minimal">
                   <Text className="font-label text-label-sm text-on-surface-variant">
                     Distance
                   </Text>
-                  <Text className="font-label-bold text-label-lg text-on-surface">
+                  <Text className="font-label-bold text-label-md text-on-surface" numberOfLines={1}>
                     {DISTANCE_LABELS[generatedPattern.semantic.distance]}
                   </Text>
                 </View>
-                <View className="flex-1 bg-pale-mint rounded-sm p-compact gap-minimal">
+                <View className="flex-1 bg-pale-mint rounded-sm px-compact py-sm gap-minimal">
                   <Text className="font-label text-label-sm text-on-surface-variant">
                     Urgency
                   </Text>
-                  <Text className="font-label-bold text-label-lg text-on-surface">
+                  <Text className="font-label-bold text-label-md text-on-surface" numberOfLines={1}>
                     {URGENCY_LABELS[generatedPattern.semantic.urgency]}
                   </Text>
                 </View>
@@ -263,7 +263,7 @@ export default function HapticResultScreen() {
         ) : null}
 
         {/* Pulse Timeline Card */}
-        <View className="bg-pure-white border border-border rounded-md p-section gap-standard">
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <View className="flex-row items-center justify-between gap-compact">
             <Text className="font-headline text-headline-sm text-on-surface">Pulse Timeline</Text>
             <Text
@@ -279,7 +279,7 @@ export default function HapticResultScreen() {
             activeSegmentIndex={isThisPlaying ? activeSegmentIndex : null}
           />
 
-          <View className="bg-pale-mint rounded-sm px-standard py-compact">
+          <View className="bg-pale-mint rounded-sm px-compact py-sm">
             <Text className="font-body text-body-md text-on-surface">
               {generatedPattern.pulseSequenceText}
             </Text>

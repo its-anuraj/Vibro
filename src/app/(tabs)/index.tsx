@@ -145,39 +145,39 @@ export default function HomeScreen() {
         }
       />
 
-      <View className="px-section gap-lg">
+      <View className="px-section gap-standard">
         {/* Main Feature Card: Convert Message to Touch */}
-        <View className="bg-pure-white border border-border rounded-md p-section gap-standard">
-          <View className="flex-row items-start justify-between gap-sm">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-headline text-headline-md text-on-surface">
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
+          <View className="gap-minimal">
+            <View className="flex-row items-center justify-between gap-sm">
+              <Text className="font-headline text-headline-md text-on-surface flex-1">
                 Convert Message to Touch
               </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Turn meaningful messages into simple tactile patterns.
-              </Text>
+              <View className="flex-row items-center gap-xs shrink-0">
+                <SpeakerButton
+                  speechId="home_summary"
+                  ownerId={playbackOwnerId}
+                  text={homeSummaryText}
+                  iconOnly
+                  compact
+                  accessibilityLabel="Listen to Home summary"
+                />
+                <MicrophoneButton
+                  ownerId="screen_home_voice"
+                  compact
+                  label="Voice"
+                  accessibilityLabel="Voice dictation or navigation command"
+                  onInterimTranscript={(interim) => {
+                    setVoiceStatusNote(null);
+                    setDraft(interim);
+                  }}
+                  onFinalTranscript={handleHomeVoiceTranscript}
+                />
+              </View>
             </View>
-            <View className="flex-row items-center gap-xs">
-              <SpeakerButton
-                speechId="home_summary"
-                ownerId={playbackOwnerId}
-                text={homeSummaryText}
-                iconOnly
-                compact
-                accessibilityLabel="Listen to Home summary"
-              />
-              <MicrophoneButton
-                ownerId="screen_home_voice"
-                compact
-                label="Voice"
-                accessibilityLabel="Voice dictation or navigation command"
-                onInterimTranscript={(interim) => {
-                  setVoiceStatusNote(null);
-                  setDraft(interim);
-                }}
-                onFinalTranscript={handleHomeVoiceTranscript}
-              />
-            </View>
+            <Text className="font-body text-body-sm text-on-surface-variant">
+              Turn meaningful messages into simple tactile patterns.
+            </Text>
           </View>
 
           <ListeningIndicator ownerId="screen_home_voice" />
@@ -194,7 +194,7 @@ export default function HomeScreen() {
               maxLength={500}
               textAlignVertical="top"
               accessibilityLabel="Message to translate into a haptic pattern"
-              className="w-full min-h-[88px] p-standard pr-14 rounded-input bg-surface border border-border font-body text-body-md text-on-surface"
+              className="w-full min-h-[74px] px-standard py-compact pr-14 rounded-input bg-surface border border-border font-body text-body-md text-on-surface"
             />
             <View className="absolute right-2 bottom-2">
               <IconButton
@@ -223,7 +223,7 @@ export default function HomeScreen() {
               onPress={() => router.push('/patterns')}
               accessibilityRole="button"
               accessibilityLabel="Explore Patterns"
-              className="flex-1 bg-pure-white border border-border rounded-md p-compact justify-between gap-compact min-h-[104px] active:bg-pale-mint"
+              className="flex-1 bg-pure-white border border-border rounded-md p-compact justify-between gap-sm min-h-[84px] active:bg-pale-mint"
             >
               <View className="w-9 h-9 rounded-sm bg-soft-mint items-center justify-center">
                 <MaterialIcons name="grid-view" size={20} color={Colors.primary} />
@@ -235,7 +235,7 @@ export default function HomeScreen() {
               onPress={() => router.push('/(tabs)/learn')}
               accessibilityRole="button"
               accessibilityLabel="Start Learning"
-              className="flex-1 bg-pure-white border border-border rounded-md p-compact justify-between gap-compact min-h-[104px] active:bg-pale-mint"
+              className="flex-1 bg-pure-white border border-border rounded-md p-compact justify-between gap-sm min-h-[84px] active:bg-pale-mint"
             >
               <View className="w-9 h-9 rounded-sm bg-soft-sky items-center justify-center">
                 <MaterialIcons name="school" size={20} color={Colors.onSoftSky} />
@@ -247,7 +247,7 @@ export default function HomeScreen() {
               onPress={() => router.push('/patterns/custom')}
               accessibilityRole="button"
               accessibilityLabel="Create Pattern"
-              className="flex-1 bg-pure-white border border-border rounded-md p-compact justify-between gap-compact min-h-[104px] active:bg-pale-mint"
+              className="flex-1 bg-pure-white border border-border rounded-md p-compact justify-between gap-sm min-h-[84px] active:bg-pale-mint"
             >
               <View className="w-9 h-9 rounded-sm bg-pale-mint items-center justify-center">
                 <MaterialIcons name="tune" size={20} color={Colors.primary} />
@@ -265,39 +265,29 @@ export default function HomeScreen() {
           className="bg-pure-white border border-border rounded-md p-standard gap-sm active:bg-pale-mint"
         >
           <View className="flex-row items-center justify-between gap-compact">
-            <View className="flex-row items-center gap-compact flex-1">
-              <View className="w-10 h-10 rounded-sm bg-soft-mint items-center justify-center">
-                <MaterialIcons
-                  name={
-                    notificationStatus.supported && notificationStatus.permissionGranted
-                      ? 'notifications-active'
-                      : 'notifications'
-                  }
-                  size={20}
-                  color={Colors.primary}
-                />
-              </View>
-              <View className="flex-1">
-                <Text className="font-headline text-headline-sm text-on-surface">
-                  Notification Alerts
-                </Text>
-                <Text className="font-body text-body-sm text-on-surface-variant" numberOfLines={2}>
-                  {!notificationStatus.supported
-                    ? 'Configure on-device alert rules and view notification history.'
-                    : !notificationStatus.permissionGranted
-                      ? 'Grant Android Notification Access to feel allowed alerts privately.'
-                      : `${notificationStatus.monitoredPackages.length} monitored apps · ${notificationEvents.length} recent events`}
-                </Text>
-              </View>
+            <View className="w-10 h-10 rounded-sm bg-soft-mint items-center justify-center shrink-0">
+              <MaterialIcons
+                name={
+                  notificationStatus.supported && notificationStatus.permissionGranted
+                    ? 'notifications-active'
+                    : 'notifications'
+                }
+                size={20}
+                color={Colors.primary}
+              />
             </View>
+            <Text className="font-headline text-headline-sm text-on-surface flex-1" numberOfLines={1}>
+              Notification Alerts
+            </Text>
             <View
-              className={`px-compact py-minimal rounded-full ${
+              className={`px-compact py-minimal rounded-full shrink-0 ${
                 notificationStatus.supported && notificationStatus.permissionGranted
                   ? 'bg-soft-mint'
                   : 'bg-soft-sky'
               }`}
             >
               <Text
+                numberOfLines={1}
                 className={`font-label text-label-sm ${
                   notificationStatus.supported && notificationStatus.permissionGranted
                     ? 'text-on-soft-mint'
@@ -314,6 +304,13 @@ export default function HomeScreen() {
               </Text>
             </View>
           </View>
+          <Text className="font-body text-body-sm text-on-surface-variant">
+            {!notificationStatus.supported
+              ? 'Configure on-device alert rules and view notification history.'
+              : !notificationStatus.permissionGranted
+                ? 'Grant Android Notification Access to feel allowed alerts privately.'
+                : `${notificationStatus.monitoredPackages.length} monitored apps · ${notificationEvents.length} recent events`}
+          </Text>
         </Pressable>
 
         {/* Favourite Patterns (P1.3) */}

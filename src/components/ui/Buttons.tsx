@@ -57,7 +57,7 @@ export function PrimaryButton({
             }
           : undefined
       }
-      className={`min-h-12 px-lg py-compact rounded-input flex-row items-center justify-center gap-sm ${bgClass} ${
+      className={`min-h-12 px-standard py-compact rounded-input flex-row items-center justify-center gap-sm ${bgClass} ${
         isDisabled ? 'opacity-50' : ''
       }`}
     >
@@ -67,7 +67,10 @@ export function PrimaryButton({
         <MaterialIcons name={icon} size={20} color={iconColor} />
       ) : null}
       <Text
-        className={`font-label-bold text-label-lg ${textClass}`}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.85}
+        className={`font-label-bold text-label-lg text-center ${textClass}`}
         style={
           textScale !== 1.0
             ? { fontSize: a11yTheme.scaleFont(15), lineHeight: a11yTheme.scaleFont(20) }
@@ -133,13 +136,16 @@ export function SecondaryButton({
           ? { borderColor: a11yTheme.borderColor, borderWidth: 2 }
           : undefined
       }
-      className={`${compact ? 'min-h-11 px-compact py-sm' : 'min-h-12 px-standard py-compact'} rounded-input border flex-row items-center justify-center gap-sm ${bgClass} ${
+      className={`${compact ? 'min-h-11 px-sm py-sm gap-xs' : 'min-h-12 px-standard py-compact gap-sm'} rounded-input border flex-row items-center justify-center ${bgClass} ${
         disabled ? 'opacity-50' : ''
       }`}
     >
-      {icon ? <MaterialIcons name={icon} size={18} color={iconColor} /> : null}
+      {icon ? <MaterialIcons name={icon} size={compact ? 17 : 18} color={iconColor} /> : null}
       <Text
-        className={`font-label-bold ${compact ? 'text-label-md' : 'text-label-lg'} ${textColorClass}`}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.82}
+        className={`font-label-bold text-center ${compact ? 'text-label-md' : 'text-label-lg'} ${textColorClass}`}
         style={
           textScale !== 1.0 || (highContrastMode && tone !== 'danger')
             ? {
@@ -212,9 +218,10 @@ export function SectionHeader({
   const a11yTheme = getAccessibleTheme(highContrastMode, textScale);
 
   return (
-    <View className="flex-row items-center justify-between">
+    <View className="flex-row items-center justify-between gap-sm">
       <Text
-        className="font-headline text-headline-sm text-on-surface"
+        numberOfLines={1}
+        className="font-headline text-headline-sm text-on-surface flex-1"
         style={
           textScale !== 1.0 || highContrastMode
             ? {
@@ -233,7 +240,7 @@ export function SectionHeader({
           onPress={onAction}
           accessibilityRole="button"
           accessibilityLabel={actionLabel}
-          className="min-h-9 justify-center px-sm"
+          className="min-h-9 justify-center px-sm shrink-0"
         >
           <Text
             className="font-label text-label-md text-primary"

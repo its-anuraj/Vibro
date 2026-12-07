@@ -71,22 +71,28 @@ export function PulseTimeline({
   }
 
   return (
-    <View className="bg-surface border border-border rounded-input p-standard">
+    <View className="bg-surface border border-border rounded-input p-compact">
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ alignItems: 'flex-end', gap: 8, minWidth: '100%', paddingVertical: 4 }}
+        contentContainerStyle={{
+          alignItems: 'flex-end',
+          gap: 6,
+          minWidth: '100%',
+          paddingHorizontal: 4,
+          paddingVertical: 4,
+        }}
       >
         {segments.map((seg, idx) => {
           const isActive = activeSegmentIndex === idx;
           const isSelected = selectedIndex === idx;
           const isPause = seg.type === 'pause';
           const barWidth = isPause
-            ? Math.max(24, Math.min(44, Math.round(seg.durationMs / 6)))
-            : Math.max(36, Math.min(82, Math.round(seg.durationMs / 6)));
+            ? Math.max(24, Math.min(40, Math.round(seg.durationMs / 6)))
+            : Math.max(32, Math.min(68, Math.round(seg.durationMs / 6)));
           const barHeight = isPause
-            ? 12
-            : Math.max(28, Math.min(68, Math.round(24 + (seg.durationMs / 450) * 40)));
+            ? 10
+            : Math.max(24, Math.min(56, Math.round(22 + (seg.durationMs / 450) * 34)));
           const label = isPause ? 'Pause' : seg.label ?? classifyPulseLabel(seg.durationMs);
 
           const Wrapper = onSelectSegment ? Pressable : View;

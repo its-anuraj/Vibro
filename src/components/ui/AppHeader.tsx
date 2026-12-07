@@ -78,8 +78,9 @@ export function AppHeader({
         : 'text-on-soft-mint';
 
   if (showBack) {
+    const autoScale = Boolean(singleLineTitle || badgeText);
     return (
-      <View className="px-section pt-standard pb-standard flex-row items-center justify-between gap-compact">
+      <View className="px-section pt-compact pb-standard flex-row items-center justify-between gap-compact">
         <View className="flex-row items-center gap-compact flex-1">
           <Pressable
             onPress={handleBack}
@@ -90,11 +91,11 @@ export function AppHeader({
                 ? { borderColor: a11yTheme.borderColor, borderWidth: 2 }
                 : undefined
             }
-            className="w-11 h-11 rounded-full bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
+            className="w-11 h-11 rounded-full bg-pale-mint border border-border items-center justify-center active:bg-soft-mint shrink-0"
           >
             <MaterialIcons name="arrow-back" size={20} color={a11yTheme.primaryBg} />
           </Pressable>
-          <View className="flex-1">
+          <View className="flex-1 gap-minimal">
             <Text
               className="font-headline text-headline-md text-on-surface"
               style={
@@ -107,8 +108,8 @@ export function AppHeader({
                   : undefined
               }
               numberOfLines={1}
-              adjustsFontSizeToFit={singleLineTitle}
-              minimumFontScale={singleLineTitle ? 0.72 : undefined}
+              adjustsFontSizeToFit={autoScale}
+              minimumFontScale={singleLineTitle ? 0.72 : 0.78}
               accessibilityRole="header"
             >
               {title}
@@ -133,17 +134,17 @@ export function AppHeader({
           </View>
         </View>
         {badgeText ? (
-          <View className={`px-compact py-minimal rounded-full ${badgeBg}`}>
+          <View className={`px-compact py-minimal rounded-full shrink-0 ${badgeBg}`}>
             <Text className={`font-label text-label-sm ${badgeTextColor}`}>{badgeText}</Text>
           </View>
         ) : null}
-        {rightSlot}
+        {rightSlot ? <View className="shrink-0">{rightSlot}</View> : null}
       </View>
     );
   }
 
   return (
-    <View className="px-section pt-standard pb-standard gap-compact">
+    <View className="px-section pt-compact pb-standard gap-compact">
       {showBrand ? (
         <View className="flex-row items-center justify-between gap-compact">
           <View className="flex-row items-center gap-compact">
@@ -154,7 +155,7 @@ export function AppHeader({
         </View>
       ) : null}
 
-      <View className="flex-row items-start justify-between gap-compact">
+      <View className="flex-row items-center justify-between gap-compact">
         <View className="flex-1 gap-minimal">
           <Text
             className="font-headline text-headline-lg text-on-surface"

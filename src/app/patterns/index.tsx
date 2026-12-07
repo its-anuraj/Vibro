@@ -106,7 +106,7 @@ export default function PatternLibraryScreen() {
       <View className="px-section gap-compact flex-1">
         {/* Search Input */}
         <View className="relative justify-center">
-          <View className="absolute left-3 z-10">
+          <View className="absolute left-3 z-10" pointerEvents="none">
             <MaterialIcons name="search" size={20} color={Colors.onSurfaceVariant} />
           </View>
           <TextInput
@@ -115,7 +115,8 @@ export default function PatternLibraryScreen() {
             placeholder="Search navigation, alerts, safety..."
             placeholderTextColor={Colors.mutedText}
             accessibilityLabel="Search patterns"
-            className="w-full min-h-12 pl-10 pr-10 py-compact rounded-input bg-pure-white border border-border font-body text-body-md text-on-surface"
+            textAlignVertical="center"
+            className="w-full min-h-11 pl-10 pr-12 py-sm rounded-input bg-pure-white border border-border font-body text-body-md text-on-surface"
           />
           {search.length > 0 ? (
             <View className="absolute right-1">

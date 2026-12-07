@@ -127,6 +127,7 @@ export default function LearnScreen() {
       <AppHeader
         title="Learn Haptic Language"
         subtitle="Train your sense of touch."
+        singleLineTitle
         rightSlot={
           <SecondaryButton
             label="Library"
@@ -139,7 +140,7 @@ export default function LearnScreen() {
 
       <View className="px-section gap-standard">
         {/* 5-Level Structured Tactile Curriculum */}
-        <View className="bg-pure-white border border-border rounded-md p-section gap-standard">
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <View className="flex-row items-center justify-between gap-compact">
             <View className="flex-1">
               <Text className="font-headline text-headline-sm text-on-surface">
@@ -229,7 +230,7 @@ export default function LearnScreen() {
                 >
                   <View className="flex-row items-center justify-between gap-compact">
                     <View className="flex-row items-center gap-compact flex-1">
-                      <View className="w-10 h-10 rounded-sm bg-soft-mint items-center justify-center">
+                      <View className="w-10 h-10 rounded-sm bg-soft-mint items-center justify-center shrink-0">
                         <MaterialIcons name={level.iconName} size={20} color={Colors.primary} />
                       </View>
                       <View className="flex-1">
@@ -358,9 +359,9 @@ export default function LearnScreen() {
         </View>
 
         {/* Selected Mode Card */}
-        <View className="bg-pure-white border border-border rounded-md p-section gap-standard">
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <View className="flex-row items-center gap-compact">
-            <View className="w-10 h-10 rounded-sm bg-soft-mint items-center justify-center">
+            <View className="w-10 h-10 rounded-sm bg-soft-mint items-center justify-center shrink-0">
               <MaterialIcons name="school" size={22} color={Colors.primary} />
             </View>
             <View className="flex-1">

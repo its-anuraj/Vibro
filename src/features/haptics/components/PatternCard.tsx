@@ -44,8 +44,8 @@ export function PatternCard({
       accessibilityLabel={`${pattern.name}, ${pattern.category}, ${pattern.meaning}`}
       className="bg-pure-white border border-border rounded-md p-standard flex-row items-center justify-between gap-compact active:bg-pale-mint"
     >
-      <View className="flex-1 gap-sm">
-        <View className="flex-row items-center flex-wrap gap-sm">
+      <View className="flex-1 gap-xs">
+        <View className="flex-row items-center flex-wrap gap-xs">
           <Text className="font-headline text-headline-sm text-on-surface">{pattern.name}</Text>
           <View className={`px-sm py-[2px] rounded-full ${pillStyle.split(' ')[0]}`}>
             <Text className={`font-label text-label-sm ${pillStyle.split(' ')[1]}`}>
@@ -80,7 +80,7 @@ export function PatternCard({
         </View>
       </View>
 
-      <View className="flex-row items-center gap-sm">
+      <View className="flex-row items-center gap-xs">
         <Pressable
           onPress={onToggleFavorite}
           hitSlop={6}

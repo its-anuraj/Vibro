@@ -7,7 +7,7 @@ import { Colors } from '@/theme/tokens';
 export function OfflineBanner() {
   return (
     <View
-      className="mx-section mt-sm mb-minimal bg-soft-sky border border-border rounded-input px-standard py-sm flex-row items-center gap-sm"
+      className="mx-section mt-xs mb-minimal bg-soft-sky border border-border rounded-input px-compact py-sm flex-row items-center gap-sm"
       accessibilityLiveRegion="polite"
     >
       <MaterialIcons name="cloud-off" size={18} color={Colors.onSoftSky} />
@@ -44,16 +44,16 @@ export function EmptyState({
   onAction?: () => void;
 }) {
   return (
-    <View className="bg-pure-white border border-border rounded-md p-lg items-center gap-compact">
-      <View className="w-12 h-12 rounded-full bg-pale-mint items-center justify-center">
-        <MaterialIcons name={icon} size={24} color={Colors.primary} />
+    <View className="bg-pure-white border border-border rounded-md p-section items-center gap-sm">
+      <View className="w-11 h-11 rounded-full bg-pale-mint items-center justify-center">
+        <MaterialIcons name={icon} size={22} color={Colors.primary} />
       </View>
       <Text className="font-headline text-headline-sm text-on-surface text-center">{title}</Text>
       <Text className="font-body text-body-sm text-on-surface-variant text-center">
         {description}
       </Text>
       {actionLabel && onAction ? (
-        <View className="pt-sm w-full">
+        <View className="pt-xs w-full">
           <PrimaryButton label={actionLabel} onPress={onAction} />
         </View>
       ) : null}

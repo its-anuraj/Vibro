@@ -58,7 +58,12 @@ function PickerField({
         accessibilityLabel={`${label}: ${valueLabel}`}
         className="min-h-11 px-compact py-sm rounded-input bg-surface border border-border flex-row items-center justify-between active:bg-pale-mint"
       >
-        <Text className="font-label text-label-md text-on-surface flex-1" numberOfLines={1}>
+        <Text
+          className="font-label text-label-md text-on-surface flex-1"
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.82}
+        >
           {valueLabel}
         </Text>
         <MaterialIcons name="expand-more" size={18} color={Colors.onSurfaceVariant} />
@@ -234,19 +239,24 @@ export function MessageDetailsCard({
     .join(' ');
 
   return (
-    <View className="bg-pure-white border border-border rounded-md p-section gap-standard">
+    <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
       {/* Header & Calibrated Status Badge */}
       <View className="flex-row items-center justify-between gap-compact">
         <View className="flex-row items-center gap-sm flex-1">
-          <View className="w-8 h-8 rounded-sm bg-soft-sky items-center justify-center">
+          <View className="w-8 h-8 rounded-sm bg-soft-sky items-center justify-center shrink-0">
             <MaterialIcons name="hub" size={18} color={Colors.onSoftSky} />
           </View>
-          <Text className="font-headline text-headline-sm text-on-surface" numberOfLines={1}>
+          <Text
+            className="font-headline text-headline-sm text-on-surface flex-1"
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.84}
+          >
             Message Details
           </Text>
         </View>
 
-        <View className="flex-row items-center gap-xs">
+        <View className="flex-row items-center gap-xs shrink-0">
           <SpeakerButton
             speechId="message_details_summary"
             ownerId="screen_create"
@@ -256,7 +266,9 @@ export function MessageDetailsCard({
             accessibilityLabel="Speak detected message details"
           />
           <View className={`px-compact py-minimal rounded-full ${badgeToneClass}`}>
-            <Text className="font-label text-label-sm">{understanding.statusBadgeText}</Text>
+            <Text className="font-label text-label-sm" numberOfLines={1}>
+              {understanding.statusBadgeText}
+            </Text>
           </View>
         </View>
       </View>

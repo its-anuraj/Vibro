@@ -61,10 +61,10 @@ export default function QuizResultsScreen() {
         badgeTone="mint"
       />
 
-      <View className="px-section gap-section">
-        <View className="bg-pure-white border border-border rounded-md p-section items-center gap-compact">
-          <View className="w-16 h-16 rounded-full bg-soft-mint items-center justify-center">
-            <MaterialIcons name="emoji-events" size={32} color={Colors.primary} />
+      <View className="px-section gap-standard">
+        <View className="bg-pure-white border border-border rounded-md p-standard items-center gap-sm">
+          <View className="w-14 h-14 rounded-full bg-soft-mint items-center justify-center">
+            <MaterialIcons name="emoji-events" size={28} color={Colors.primary} />
           </View>
           <Text
             className="font-display text-display-lg text-primary"
@@ -91,9 +91,9 @@ export default function QuizResultsScreen() {
         </View>
 
         {/* Detailed Recorded Metrics Grid */}
-        <View className="gap-compact">
-          <View className="flex-row gap-compact">
-            <View className="flex-1 bg-pure-white border border-border rounded-md p-standard gap-minimal">
+        <View className="gap-sm">
+          <View className="flex-row gap-sm">
+            <View className="flex-1 bg-pure-white border border-border rounded-md px-standard py-compact gap-minimal">
               <Text className="font-label text-label-sm text-on-surface-variant">
                 Total Questions
               </Text>
@@ -104,7 +104,7 @@ export default function QuizResultsScreen() {
                 {m.totalQuestions}
               </Text>
             </View>
-            <View className="flex-1 bg-pure-white border border-border rounded-md p-standard gap-minimal">
+            <View className="flex-1 bg-pure-white border border-border rounded-md px-standard py-compact gap-minimal">
               <Text className="font-label text-label-sm text-on-surface-variant">
                 Avg Response Time
               </Text>
@@ -117,8 +117,8 @@ export default function QuizResultsScreen() {
             </View>
           </View>
 
-          <View className="flex-row gap-compact">
-            <View className="flex-1 bg-soft-mint border border-border rounded-md p-standard gap-minimal">
+          <View className="flex-row gap-sm">
+            <View className="flex-1 bg-soft-mint border border-border rounded-md px-standard py-compact gap-minimal">
               <Text className="font-label text-label-sm text-on-soft-mint">Correct</Text>
               <Text
                 className="font-headline text-headline-md text-on-soft-mint"
@@ -127,7 +127,7 @@ export default function QuizResultsScreen() {
                 {m.correctAnswers}
               </Text>
             </View>
-            <View className="flex-1 bg-soft-sky border border-border rounded-md p-standard gap-minimal">
+            <View className="flex-1 bg-soft-sky border border-border rounded-md px-standard py-compact gap-minimal">
               <Text className="font-label text-label-sm text-on-soft-sky">Incorrect</Text>
               <Text
                 className="font-headline text-headline-md text-on-soft-sky"

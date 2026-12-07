@@ -78,9 +78,9 @@ export default function PracticeTabScreen() {
         }
       />
 
-      <View className="px-section gap-section">
+      <View className="px-section gap-standard">
         {/* Adaptive Weak-Pattern Drill Card */}
-        <View className="bg-pure-white border border-border rounded-md p-section gap-standard">
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <View className="flex-row items-center gap-compact">
             <View className="w-11 h-11 rounded-sm bg-soft-mint items-center justify-center">
               <MaterialIcons name="bolt" size={24} color={Colors.primary} />

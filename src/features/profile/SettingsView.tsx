@@ -168,11 +168,12 @@ export function SettingsView({ showBack = true }: { showBack?: boolean }) {
         title="Settings & Accessibility"
         subtitle="Tailor touch, contrast, and speech"
         showBack={showBack}
+        singleLineTitle
         badgeText={ACCESSIBILITY_PROFILE_DEFS[accessibilityProfile].shortTitle}
         badgeTone="mint"
       />
 
-      <View className="px-section gap-section">
+      <View className="px-section gap-standard">
         {/* Accessibility Profile Hub */}
         <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <SectionHeader

@@ -19,14 +19,14 @@ export function CategoryChip({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected }}
-      className={`min-h-9 px-standard py-sm rounded-full border items-center justify-center ${
+      className={`min-h-9 px-compact py-xs rounded-full border items-center justify-center ${
         selected
           ? 'bg-primary border-primary'
           : 'bg-pure-white border-border active:bg-pale-mint'
       }`}
     >
       <Text
-        className={`font-label text-label-md ${
+        className={`font-label text-label-md text-center ${
           selected ? 'text-on-primary' : 'text-on-surface-variant'
         }`}
       >
@@ -101,7 +101,7 @@ export function QuizOption({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected: state === 'selected', disabled }}
-      className={`w-full min-h-12 px-standard py-compact rounded-input border flex-row items-center justify-between gap-compact ${borderBg}`}
+      className={`w-full min-h-12 px-standard py-sm rounded-input border flex-row items-center justify-between gap-compact ${borderBg}`}
     >
       <Text className="font-label-bold text-label-lg text-on-surface flex-1">{label}</Text>
       <MaterialIcons name={iconName} size={22} color={iconColor} />
@@ -188,7 +188,7 @@ export function Toast({
 
   return (
     <View
-      className={`rounded-input border px-standard py-compact flex-row items-center gap-sm ${styleMap.bg}`}
+      className={`rounded-input border px-compact py-sm flex-row items-center gap-sm ${styleMap.bg}`}
       accessibilityLiveRegion="polite"
     >
       <MaterialIcons name={styleMap.icon} size={20} color={styleMap.iconColor} />
