@@ -20,7 +20,17 @@ import { Colors } from '@/theme/tokens';
 interface MicrophoneButtonProps {
   ownerId: string;
   label?: string;
+  activeLabel?: string;
+  activeTone?: 'danger' | 'mint';
   compact?: boolean;
+  preStartAnnouncement?: string;
+  continuous?: boolean;
+  manualFinalizeOnStop?: boolean;
+  postSpeechGuardMs?: number;
+  announcementTimeoutMs?: number;
+  retryNonce?: number;
+  onBeforeStart?: () => void;
+  onCancel?: () => void;
   onInterimTranscript?: (text: string) => void;
   onFinalTranscript: (text: string, confidence: number) => void;
   accessibilityLabel?: string;
@@ -31,7 +41,17 @@ interface MicrophoneButtonProps {
 export function MicrophoneButton({
   ownerId,
   label = 'Speak',
+  activeLabel,
+  activeTone = 'danger',
   compact = false,
+  preStartAnnouncement,
+  continuous = false,
+  manualFinalizeOnStop = false,
+  postSpeechGuardMs,
+  announcementTimeoutMs,
+  retryNonce = 0,
+  onBeforeStart,
+  onCancel,
   onInterimTranscript,
   onFinalTranscript,
   accessibilityLabel,
@@ -45,39 +65,94 @@ export function MicrophoneButton({
   const micStatus = useSpeechStore((s) => s.micStatus);
   const activeMicOwner = useSpeechStore((s) => s.activeMicOwner);
 
+  const mountedRef = useRef(true);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const lastRetryNonceRef = useRef(retryNonce);
+  const callbacksRef = useRef({
+    onBeforeStart,
+    onCancel,
+    onInterimTranscript,
+    onFinalTranscript,
+  });
+  callbacksRef.current = {
+    onBeforeStart,
+    onCancel,
+    onInterimTranscript,
+    onFinalTranscript,
+  };
+
   const isThisOwner = activeMicOwner === ownerId;
+  const isPreparing = isThisOwner && micStatus === 'preparing';
   const isListening = isThisOwner && micStatus === 'listening';
   const isProcessing = isThisOwner && micStatus === 'processing';
+  const isSessionActive = isPreparing || isListening;
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       cleanupRef.current?.();
       cleanupRef.current = null;
       cancelManagedVoiceRecognition(ownerId);
     };
   }, [ownerId]);
 
+  const beginVoiceSession = async () => {
+    if (disabled || isProcessing || isSessionActive) return;
+    callbacksRef.current.onBeforeStart?.();
+    cleanupRef.current?.();
+    cleanupRef.current = null;
+
+    const cleanup = await startManagedVoiceRecognition({
+      ownerId,
+      preStartAnnouncement,
+      continuous,
+      manualFinalizeOnStop,
+      postSpeechGuardMs,
+      announcementTimeoutMs,
+      onInterimTranscript: (txt) => callbacksRef.current.onInterimTranscript?.(txt),
+      onFinalTranscript: (txt, conf) => callbacksRef.current.onFinalTranscript(txt, conf),
+    });
+
+    if (!mountedRef.current) {
+      cleanup();
+      return;
+    }
+    cleanupRef.current = cleanup;
+  };
+
+  useEffect(() => {
+    if (retryNonce > lastRetryNonceRef.current) {
+      lastRetryNonceRef.current = retryNonce;
+      void beginVoiceSession();
+    } else {
+      lastRetryNonceRef.current = retryNonce;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [retryNonce]);
+
   const handlePress = async () => {
     if (disabled || isProcessing) return;
-    if (isListening) {
-      stopManagedVoiceRecognition(ownerId);
+    if (isSessionActive) {
+      if (manualFinalizeOnStop) {
+        cancelManagedVoiceRecognition(ownerId);
+        callbacksRef.current.onCancel?.();
+      } else {
+        stopManagedVoiceRecognition(ownerId);
+      }
       return;
     }
 
-    cleanupRef.current?.();
-    cleanupRef.current = await startManagedVoiceRecognition({
-      ownerId,
-      onInterimTranscript,
-      onFinalTranscript,
-    });
+    await beginVoiceSession();
   };
 
-  const resolvedLabel = isListening
-    ? 'Stop Listening'
+  const resolvedLabel = isSessionActive
+    ? activeLabel ?? 'Stop Listening'
     : isProcessing
       ? 'Processing...'
       : label;
+  const useDangerActiveStyle = isSessionActive && activeTone === 'danger';
+  const useMintActiveStyle = isSessionActive && activeTone === 'mint';
 
   return (
     <Pressable
@@ -87,12 +162,14 @@ export function MicrophoneButton({
       accessibilityLabel={accessibilityLabel ?? resolvedLabel}
       accessibilityHint={
         accessibilityHint ??
-        (isListening
-          ? 'Double tap to finish speaking.'
+        (isSessionActive
+          ? manualFinalizeOnStop
+            ? 'Double tap to cancel voice input.'
+            : 'Double tap to finish speaking.'
           : 'Double tap to activate microphone voice input.')
       }
       accessibilityState={{
-        busy: isListening || isProcessing,
+        busy: isSessionActive || isProcessing,
         disabled: disabled || isProcessing,
       }}
       style={
@@ -100,23 +177,33 @@ export function MicrophoneButton({
           ? {
               borderColor: a11yTheme.borderColor,
               borderWidth: 2,
-              backgroundColor: isListening ? '#331014' : a11yTheme.cardAltBg,
+              backgroundColor: useDangerActiveStyle ? '#331014' : a11yTheme.cardAltBg,
             }
           : undefined
       }
-      className={`${compact ? 'min-h-10 px-compact py-xs' : 'min-h-11 px-standard py-sm'} rounded-input border flex-row items-center justify-center gap-xs ${
-        isListening
+      className={`${compact ? 'min-h-10 px-compact py-minimal' : 'min-h-11 px-standard py-sm'} rounded-input border flex-row items-center justify-center gap-sm ${
+        useDangerActiveStyle
           ? 'bg-error border-error active:opacity-90'
-          : isProcessing
-            ? 'bg-soft-sky border-border opacity-80'
-            : 'bg-pale-mint border-border active:bg-soft-mint'
+          : useMintActiveStyle
+            ? 'bg-soft-mint border-primary active:bg-pale-mint'
+            : isProcessing
+              ? 'bg-soft-sky border-border opacity-80'
+              : 'bg-pale-mint border-border active:bg-soft-mint'
       }`}
     >
       <MaterialIcons
-        name={isListening ? 'stop-circle' : isProcessing ? 'hourglass-top' : 'mic'}
+        name={
+          useDangerActiveStyle
+            ? 'stop-circle'
+            : useMintActiveStyle
+              ? 'graphic-eq'
+              : isProcessing
+                ? 'hourglass-top'
+                : 'mic'
+        }
         size={compact ? 18 : 20}
         color={
-          isListening
+          useDangerActiveStyle
             ? Colors.pureWhite
             : highContrastMode
               ? a11yTheme.primaryBg
@@ -126,11 +213,11 @@ export function MicrophoneButton({
       <Text
         numberOfLines={1}
         className={`font-label-bold ${compact ? 'text-label-sm' : 'text-label-md'} ${
-          isListening ? 'text-pure-white' : 'text-on-surface'
+          useDangerActiveStyle ? 'text-pure-white' : 'text-on-surface'
         }`}
         style={
           highContrastMode
-            ? { color: isListening ? '#FFFFFF' : a11yTheme.primaryText }
+            ? { color: useDangerActiveStyle ? '#FFFFFF' : a11yTheme.primaryText }
             : undefined
         }
       >
@@ -143,12 +230,24 @@ export function MicrophoneButton({
 interface ListeningIndicatorProps {
   ownerId: string;
   idlePrompt?: string;
+  variant?: 'default' | 'minimal';
+  primaryActionLabel?: string;
+  processingLabel?: string;
+  isBusy?: boolean;
+  onPrimaryAction?: () => void;
+  onCancel?: () => void;
   onRetry?: () => void;
 }
 
 export function ListeningIndicator({
   ownerId,
   idlePrompt = 'Listening — speak naturally now.',
+  variant = 'default',
+  primaryActionLabel = 'Stop & Apply Speech',
+  processingLabel,
+  isBusy = false,
+  onPrimaryAction,
+  onCancel,
   onRetry,
 }: ListeningIndicatorProps) {
   const highContrastMode = usePreferencesStore((s) => s.highContrastMode);
@@ -165,7 +264,80 @@ export function ListeningIndicator({
     return null;
   }
 
-  if (micStatus === 'listening' || micStatus === 'processing') {
+  const isActivePhase =
+    micStatus === 'preparing' || micStatus === 'listening' || micStatus === 'processing';
+
+  if (isActivePhase && variant === 'minimal') {
+    const busy = micStatus === 'processing' || isBusy;
+    return (
+      <View
+        accessibilityLiveRegion="polite"
+        style={
+          highContrastMode
+            ? { borderColor: a11yTheme.borderColor, borderWidth: 2 }
+            : undefined
+        }
+        className="bg-pale-mint border border-border rounded-input px-compact py-sm gap-sm"
+      >
+        <View className="flex-row items-center gap-sm">
+          <MaterialIcons
+            name={busy ? 'hourglass-bottom' : 'mic'}
+            size={18}
+            color={Colors.primary}
+          />
+          <Text
+            className="font-label-bold text-label-md text-on-surface flex-1"
+            numberOfLines={1}
+          >
+            {busy ? processingLabel ?? 'Translating...' : idlePrompt}
+          </Text>
+        </View>
+
+        <View className="flex-row items-center gap-sm">
+          <Pressable
+            onPress={() => {
+              cancelManagedVoiceRecognition(ownerId);
+              onCancel?.();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel voice input"
+            className="min-h-11 px-standard py-sm rounded-input bg-pure-white border border-border items-center justify-center active:bg-soft-sky"
+          >
+            <Text className="font-label text-label-md text-on-surface-variant" numberOfLines={1}>
+              Cancel
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              if (onPrimaryAction) {
+                onPrimaryAction();
+              } else {
+                stopManagedVoiceRecognition(ownerId);
+              }
+            }}
+            disabled={busy}
+            accessibilityRole="button"
+            accessibilityLabel={primaryActionLabel}
+            className={`flex-1 min-h-11 px-compact py-sm rounded-input bg-primary items-center justify-center flex-row gap-sm active:bg-on-primary-container ${
+              busy ? 'opacity-60' : ''
+            }`}
+          >
+            <Text
+              className="font-label-bold text-label-md text-on-primary text-center"
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
+            >
+              {primaryActionLabel}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  if (isActivePhase) {
     return (
       <View
         accessibilityLiveRegion="polite"
@@ -179,19 +351,24 @@ export function ListeningIndicator({
         <View className="flex-row items-center justify-between gap-sm">
           <View className="flex-row items-center gap-sm flex-1">
             <MaterialIcons
-              name={micStatus === 'listening' ? 'graphic-eq' : 'hourglass-bottom'}
+              name={micStatus === 'processing' ? 'hourglass-bottom' : 'graphic-eq'}
               size={18}
               color={Colors.primary}
             />
             <Text className="font-label-bold text-label-md text-primary">
-              {micStatus === 'listening' ? 'Listening (Microphone Active)' : 'Processing speech...'}
+              {micStatus === 'processing'
+                ? processingLabel ?? 'Processing speech...'
+                : 'Listening (Microphone Active)'}
             </Text>
           </View>
           <Pressable
-            onPress={() => cancelManagedVoiceRecognition(ownerId)}
+            onPress={() => {
+              cancelManagedVoiceRecognition(ownerId);
+              onCancel?.();
+            }}
             accessibilityRole="button"
             accessibilityLabel="Cancel voice input"
-            className="min-h-9 px-sm py-xs rounded-sm bg-pure-white border border-border flex-row items-center gap-minimal active:bg-soft-sky"
+            className="min-h-9 px-sm py-minimal rounded-sm bg-pure-white border border-border flex-row items-center gap-minimal active:bg-soft-sky"
           >
             <MaterialIcons name="close" size={16} color={Colors.onSurfaceVariant} />
             <Text className="font-label text-label-sm text-on-surface-variant">Cancel</Text>
@@ -202,16 +379,22 @@ export function ListeningIndicator({
           {micTranscript.trim() || idlePrompt}
         </Text>
 
-        {micStatus === 'listening' ? (
+        {micStatus === 'listening' || micStatus === 'preparing' ? (
           <Pressable
-            onPress={() => stopManagedVoiceRecognition(ownerId)}
+            onPress={() => {
+              if (onPrimaryAction) {
+                onPrimaryAction();
+              } else {
+                stopManagedVoiceRecognition(ownerId);
+              }
+            }}
             accessibilityRole="button"
             accessibilityLabel="Done speaking"
-            className="min-h-10 px-compact py-xs rounded-sm bg-primary items-center justify-center flex-row gap-xs active:opacity-90"
+            className="min-h-10 px-compact py-minimal rounded-sm bg-primary items-center justify-center flex-row gap-sm active:opacity-90"
           >
             <MaterialIcons name="stop" size={18} color={Colors.onPrimary} />
             <Text className="font-label-bold text-label-sm text-on-primary">
-              Stop & Apply Speech
+              {primaryActionLabel}
             </Text>
           </Pressable>
         ) : null}
@@ -237,7 +420,7 @@ export function ListeningIndicator({
             onPress={() => void openSystemAccessibilityOrAppSettings()}
             accessibilityRole="button"
             accessibilityLabel="Open App Settings"
-            className="min-h-10 px-compact py-xs rounded-sm bg-primary flex-row items-center gap-xs"
+            className="min-h-10 px-compact py-minimal rounded-sm bg-primary flex-row items-center gap-sm"
           >
             <MaterialIcons name="settings" size={16} color={Colors.onPrimary} />
             <Text className="font-label-bold text-label-sm text-on-primary">
@@ -252,7 +435,7 @@ export function ListeningIndicator({
             }}
             accessibilityRole="button"
             accessibilityLabel="Retry voice input"
-            className="min-h-10 px-compact py-xs rounded-sm bg-primary flex-row items-center gap-xs"
+            className="min-h-10 px-compact py-minimal rounded-sm bg-primary flex-row items-center gap-sm"
           >
             <MaterialIcons name="refresh" size={16} color={Colors.onPrimary} />
             <Text className="font-label-bold text-label-sm text-on-primary">Retry</Text>
@@ -263,7 +446,7 @@ export function ListeningIndicator({
           onPress={resetMicState}
           accessibilityRole="button"
           accessibilityLabel="Dismiss microphone notice"
-          className="min-h-10 px-compact py-xs rounded-sm bg-pure-white border border-border justify-center"
+          className="min-h-10 px-compact py-minimal rounded-sm bg-pure-white border border-border justify-center"
         >
           <Text className="font-label text-label-sm text-on-surface">Dismiss</Text>
         </Pressable>
@@ -339,9 +522,9 @@ export function SpeakerButton({
         iconOnly
           ? 'w-11 h-11 rounded-full'
           : compact
-            ? 'min-h-10 px-compact py-xs rounded-input'
+            ? 'min-h-10 px-compact py-minimal rounded-input'
             : 'min-h-11 px-standard py-sm rounded-input'
-      } border flex-row items-center justify-center gap-xs ${
+      } border flex-row items-center justify-center gap-sm ${
         isPlayingThis
           ? 'bg-primary border-primary'
           : 'bg-pure-white border-border active:bg-pale-mint'
@@ -400,7 +583,7 @@ export function SpeechPlaybackControls({
   }, [ownerId]);
 
   return (
-    <View className="gap-xs">
+    <View className="gap-minimal">
       <View className="flex-row flex-wrap items-center gap-sm">
         <Pressable
           onPress={() => {
@@ -424,7 +607,7 @@ export function SpeechPlaybackControls({
                   : 'Restart spoken audio'
                 : playLabel
           }
-          className="flex-1 min-h-11 px-compact py-sm rounded-input bg-pale-mint border border-border flex-row items-center justify-center gap-xs active:bg-soft-mint"
+          className="flex-1 min-h-11 px-compact py-sm rounded-input bg-pale-mint border border-border flex-row items-center justify-center gap-sm active:bg-soft-mint"
         >
           <MaterialIcons
             name={isPlaying ? 'pause' : isPaused ? 'play-arrow' : 'volume-up'}
@@ -441,7 +624,7 @@ export function SpeechPlaybackControls({
             onPress={() => void stopSpeech({ ownerId })}
             accessibilityRole="button"
             accessibilityLabel="Stop spoken audio"
-            className="min-h-11 px-compact py-sm rounded-input bg-pure-white border border-border flex-row items-center justify-center gap-xs active:bg-soft-sky"
+            className="min-h-11 px-compact py-sm rounded-input bg-pure-white border border-border flex-row items-center justify-center gap-sm active:bg-soft-sky"
           >
             <MaterialIcons name="stop" size={18} color={Colors.onSurfaceVariant} />
             <Text className="font-label-bold text-label-sm text-on-surface-variant">Stop</Text>
@@ -453,7 +636,7 @@ export function SpeechPlaybackControls({
             onPress={() => void replayLastSpeech({ ownerId })}
             accessibilityRole="button"
             accessibilityLabel="Replay spoken audio"
-            className="min-h-11 px-compact py-sm rounded-input bg-pure-white border border-border flex-row items-center justify-center gap-xs active:bg-pale-mint"
+            className="min-h-11 px-compact py-sm rounded-input bg-pure-white border border-border flex-row items-center justify-center gap-sm active:bg-pale-mint"
           >
             <MaterialIcons name="replay" size={18} color={Colors.primary} />
             <Text className="font-label-bold text-label-sm text-primary">Replay</Text>

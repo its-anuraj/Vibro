@@ -7,7 +7,7 @@ import { Colors } from '@/theme/tokens';
 export function OfflineBanner() {
   return (
     <View
-      className="mx-section mt-xs mb-minimal bg-soft-sky border border-border rounded-input px-compact py-sm flex-row items-center gap-sm"
+      className="mx-section mt-minimal mb-minimal bg-soft-sky border border-border rounded-input px-compact py-sm flex-row items-center gap-sm"
       accessibilityLiveRegion="polite"
     >
       <MaterialIcons name="cloud-off" size={18} color={Colors.onSoftSky} />

@@ -28,10 +28,13 @@ import {
 import {
   cancelManagedVoiceRecognition,
   getSupportedSpeechLanguages,
+  isLikelyAnnouncementEcho,
+  mergeVoiceTranscriptSegment,
   pauseSpeechPlayback,
   replayLastSpeech,
   resumeSpeechPlayback,
   speakAccessible,
+  speakPromptAndWait,
   startManagedVoiceRecognition,
   stopAllVoiceAndAudio,
   stopManagedVoiceRecognition,
@@ -557,6 +560,95 @@ describe('Voice, Audio & Accessibility System (E2E & Unit)', () => {
       await stopAllVoiceAndAudio('owner_b');
       newCleanup();
     });
+
+    it('merges transcript segments without duplication and filters prompt echo', () => {
+      // Segmented Android chunks + repeated chunk deduplication
+      let acc = mergeVoiceTranscriptSegment([], 'Your cab', false);
+      expect(acc.combined).toBe('Your cab');
+      acc = mergeVoiceTranscriptSegment(acc.committedChunks, 'Your cab is waiting', true);
+      expect(acc.committedChunks).toEqual(['Your cab is waiting']);
+      expect(acc.combined).toBe('Your cab is waiting');
+      // Duplicate trailing result does not repeat
+      acc = mergeVoiceTranscriptSegment(acc.committedChunks, 'Your cab is waiting', true);
+      expect(acc.combined).toBe('Your cab is waiting');
+      // Cumulative recognizer replaces cleanly instead of doubling
+      acc = mergeVoiceTranscriptSegment(
+        acc.committedChunks,
+        'Your cab is waiting on your left',
+        true
+      );
+      expect(acc.combined).toBe('Your cab is waiting on your left');
+
+      const startedAt = 10_000;
+      expect(isLikelyAnnouncementEcho('Speak now.', 'Speak now.', startedAt, 0, 10_400)).toBe(true);
+      expect(isLikelyAnnouncementEcho('Your cab is here', 'Speak now.', startedAt, 0, 10_400)).toBe(
+        false
+      );
+      expect(isLikelyAnnouncementEcho('Speak now', 'Speak now.', startedAt, 0, 12_000)).toBe(false);
+    });
+
+    it('plays Speak now. announcement before opening microphone and respects cancellation mid-prompt', async () => {
+      const events: string[] = [];
+      mockState.speechCalls.speak.mockImplementation((text: string) => {
+        events.push(`speak:${text}`);
+      });
+      mockState.nativeCalls.start.mockImplementation(() => {
+        events.push('mic:start');
+      });
+
+      const onFinal = jest.fn();
+      const startPromise = startManagedVoiceRecognition({
+        ownerId: 'home_flow_test',
+        preStartAnnouncement: 'Speak now.',
+        continuous: true,
+        manualFinalizeOnStop: true,
+        postSpeechGuardMs: 0,
+        onFinalTranscript: onFinal,
+      });
+
+      await waitFor(() => expect(mockState.speechCalls.speak).toHaveBeenCalledWith('Speak now.', expect.any(Object)));
+      // Microphone MUST NOT start while announcement is still playing
+      expect(mockState.nativeCalls.start).not.toHaveBeenCalled();
+      expect(useSpeechStore.getState().micStatus).toBe('preparing');
+
+      await act(async () => {
+        (mockState.speechCalls.lastOptions?.onDone as (() => void) | undefined)?.();
+      });
+
+      const cleanup = await startPromise;
+      expect(events).toEqual(['speak:Speak now.', 'mic:start']);
+      expect(useSpeechStore.getState().micStatus).toBe('listening');
+
+      // Cancelling mid-prompt prevents mic from ever starting
+      mockState.nativeCalls.start.mockClear();
+      mockState.speechCalls.speak.mockClear();
+      const cancelPromise = startManagedVoiceRecognition({
+        ownerId: 'home_cancel_mid_prompt',
+        preStartAnnouncement: 'Speak now.',
+        postSpeechGuardMs: 0,
+        onFinalTranscript: jest.fn(),
+      });
+      await waitFor(() => expect(useSpeechStore.getState().micStatus).toBe('preparing'));
+      cancelManagedVoiceRecognition('home_cancel_mid_prompt');
+      const cleanupCancelled = await cancelPromise;
+      expect(mockState.nativeCalls.start).not.toHaveBeenCalled();
+      expect(useSpeechStore.getState().micStatus).toBe('idle');
+
+      // speakPromptAndWait returns false when aborted pre-finish
+      let aborted = false;
+      const p = speakPromptAndWait('Speak now.', {
+        postSpeechGuardMs: 0,
+        isCancelled: () => aborted,
+        registerAbort: (fn) => {
+          aborted = true;
+          fn();
+        },
+      });
+      expect(await p).toBe(false);
+
+      cleanup();
+      cleanupCancelled();
+    });
   });
 
   describe('4. Reusable Accessible Audio Components & UI Workflows', () => {
@@ -688,8 +780,131 @@ describe('Voice, Audio & Accessibility System (E2E & Unit)', () => {
       );
     });
 
+    it('Home voice flow announces Speak now, renders minimal Cancel / Stop & Translate UI, discards on Cancel, and auto-translates once on Stop & Translate', async () => {
+      mockState.understandMock.mockResolvedValue({
+        originalMessage: 'Your cab is waiting on your left.',
+        analysisSource: 'local_context',
+        categoryId: 'transport_delivery',
+        categoryLabel: 'Transport & Delivery',
+        eventId: 'cab_arrived',
+        eventLabel: 'Cab Arrived',
+        meaningSummary: 'Your cab is waiting on the left side.',
+        userIntent: 'alert',
+        eventStatus: 'happening_now',
+        certainty: 'confirmed',
+        confidenceScore: 0.94,
+        confidenceTier: 'high',
+        statusBadgeText: 'Auto · 94%',
+        requiresConfirmation: false,
+        clarificationPrompt: null,
+        candidateEvents: [],
+        configValues: { direction: 'left', urgency: 'normal', distance: 'near' },
+        detectedFields: ['direction', 'urgency', 'distance'],
+        userEditedFields: [],
+        context: {
+          negated: false,
+          pastCompleted: false,
+          futureScheduled: false,
+          hypothetical: false,
+          timeReference: { raw: null, label: null },
+          secondaryEventHint: null,
+        },
+        mappedCodebookEvent: 'cab_arrival',
+      });
+
+      const home = await render(<HomeScreen />);
+
+      // 1. Tap Voice -> plays "Speak now." while mic is not yet started
+      await fireEvent.press(home.getByLabelText('Voice dictation or navigation command'));
+
+      await waitFor(() =>
+        expect(mockState.speechCalls.speak).toHaveBeenCalledWith('Speak now.', expect.any(Object))
+      );
+      expect(mockState.nativeCalls.start).not.toHaveBeenCalled();
+      expect(home.getByText('Speak naturally now.')).toBeTruthy();
+      expect(home.getByText('Cancel')).toBeTruthy();
+      expect(home.getByText('Stop & Translate')).toBeTruthy();
+      expect(home.queryByText(/Listening \(Microphone Active\)/i)).toBeNull();
+      expect(home.queryByText(/Stop & Apply Speech/i)).toBeNull();
+
+      // Announcement completes -> recognizer starts
+      await act(async () => {
+        (mockState.speechCalls.lastOptions?.onDone as (() => void) | undefined)?.();
+      });
+      await waitFor(() => expect(mockState.nativeCalls.start).toHaveBeenCalledTimes(1));
+
+      // Announcement echo is ignored cleanly
+      await act(async () => {
+        emitSpeechEvent('result', {
+          isFinal: false,
+          results: [{ transcript: 'Speak now', confidence: 0.8 }],
+        });
+      });
+      expect(home.queryByDisplayValue('Speak now')).toBeNull();
+
+      // Captured live text streams into Home message input field
+      await act(async () => {
+        emitSpeechEvent('result', {
+          isFinal: false,
+          results: [{ transcript: 'Wrong draft phrase', confidence: 0.9 }],
+        });
+      });
+      expect(home.getByDisplayValue('Wrong draft phrase')).toBeTruthy();
+
+      // Cancel discards captured text without translating
+      await fireEvent.press(home.getByLabelText('Cancel voice input'));
+      expect(mockState.understandMock).not.toHaveBeenCalled();
+      expect(mockState.router.push).not.toHaveBeenCalled();
+      expect(home.queryByDisplayValue('Wrong draft phrase')).toBeNull();
+      expect(home.queryByText('Speak naturally now.')).toBeNull();
+
+      // 2. Second session: speak -> Stop & Translate -> finalizes and translates once
+      mockState.nativeCalls.start.mockClear();
+      mockState.speechCalls.speak.mockClear();
+      await fireEvent.press(home.getByLabelText('Voice dictation or navigation command'));
+      await waitFor(() =>
+        expect(mockState.speechCalls.speak).toHaveBeenCalledWith('Speak now.', expect.any(Object))
+      );
+      await act(async () => {
+        (mockState.speechCalls.lastOptions?.onDone as (() => void) | undefined)?.();
+      });
+      await waitFor(() => expect(mockState.nativeCalls.start).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        emitSpeechEvent('result', {
+          isFinal: false,
+          results: [{ transcript: 'Your cab is waiting', confidence: 0.9 }],
+        });
+      });
+      expect(home.getByDisplayValue('Your cab is waiting')).toBeTruthy();
+      expect(mockState.understandMock).not.toHaveBeenCalled();
+
+      // Tap Stop & Translate -> stops mic and finalizes trailing text cleanly -> translates once
+      await fireEvent.press(home.getByLabelText('Stop and Translate'));
+      expect(mockState.nativeCalls.stop).toHaveBeenCalled();
+
+      await act(async () => {
+        emitSpeechEvent('result', {
+          isFinal: true,
+          results: [{ transcript: 'Your cab is waiting on your left.', confidence: 0.94 }],
+        });
+      });
+
+      await waitFor(() =>
+        expect(mockState.understandMock).toHaveBeenCalledWith(
+          'Your cab is waiting on your left.',
+          expect.any(Object)
+        )
+      );
+      expect(mockState.understandMock).toHaveBeenCalledTimes(1);
+      expect(home.getByDisplayValue('Your cab is waiting on your left.')).toBeTruthy();
+      expect(useTranslatorStore.getState().messageInput).toBe('Your cab is waiting on your left.');
+      expect(useTranslatorStore.getState().generatedPattern?.playable).toBe(true);
+      await waitFor(() => expect(mockState.router.push).toHaveBeenCalledWith('/translator/result'));
+    });
+
     it('Home, Learn, LessonDetail, QuizSession, History, Result & Settings integrate audio & voice safely', async () => {
-      // 1. Home screen allows voice shortcut + draft dictation + summary speaker
+      // 1. Home screen allows summary speaker without breaking manual Translate Message flow
       const home = await render(<HomeScreen />);
       await fireEvent.press(home.getByLabelText('Listen to Home summary'));
       expect(mockState.speechCalls.speak).toHaveBeenCalledWith(
@@ -697,14 +912,13 @@ describe('Voice, Audio & Accessibility System (E2E & Unit)', () => {
         expect.any(Object)
       );
 
-      await fireEvent.press(home.getByLabelText('Voice dictation or navigation command'));
-      await act(async () => {
-        emitSpeechEvent('result', {
-          isFinal: true,
-          results: [{ transcript: 'Open History', confidence: 0.9 }],
-        });
-      });
-      expect(mockState.router.push).toHaveBeenCalledWith('/(tabs)/history');
+      fireEvent.changeText(
+        home.getByLabelText('Message to translate into a haptic pattern'),
+        'Turn left ahead.'
+      );
+      await fireEvent.press(home.getByLabelText('Translate Message'));
+      expect(useTranslatorStore.getState().messageInput).toBe('Turn left ahead.');
+      expect(mockState.router.push).toHaveBeenCalledWith('/translator');
 
       // 2. Learn screen voice command & summary speaker
       const learn = await render(<LearnScreen />);

@@ -69,7 +69,7 @@ export function MessageInput({
     <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
       <View className="flex-row items-center justify-between gap-sm">
         <Text className="font-label text-label-md text-on-surface">{label}</Text>
-        <View className="flex-row items-center gap-xs">
+        <View className="flex-row items-center gap-minimal">
           {headerAccessory}
           {value.length > 0 && onClear ? (
             <Pressable

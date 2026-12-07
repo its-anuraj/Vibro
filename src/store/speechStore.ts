@@ -10,6 +10,7 @@ export type SpeechPlaybackStatus =
 
 export type MicrophoneStatus =
   | 'idle'
+  | 'preparing'
   | 'listening'
   | 'processing'
   | 'completed'

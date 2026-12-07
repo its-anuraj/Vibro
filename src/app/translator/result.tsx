@@ -202,7 +202,12 @@ export default function HapticResultScreen() {
                   <Text className="font-label text-label-sm text-on-surface-variant">
                     {chip.label}
                   </Text>
-                  <Text className="font-label-bold text-label-md text-on-surface" numberOfLines={1}>
+                  <Text
+                    className="font-label-bold text-label-md text-on-surface"
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}
+                  >
                     {chip.value}
                   </Text>
                 </View>

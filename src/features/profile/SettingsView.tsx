@@ -418,7 +418,7 @@ export function SettingsView({ showBack = true }: { showBack?: boolean }) {
                     accessibilityRole="radio"
                     accessibilityState={{ checked: active }}
                     accessibilityLabel={`Language ${opt.label}`}
-                    className={`flex-1 min-h-11 px-xs rounded-input border items-center justify-center ${
+                    className={`flex-1 min-h-11 px-minimal rounded-input border items-center justify-center ${
                       active
                         ? 'bg-primary border-primary'
                         : 'bg-surface border-border active:bg-pale-mint'

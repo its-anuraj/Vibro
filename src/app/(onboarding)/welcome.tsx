@@ -110,7 +110,7 @@ export default function OnboardingWelcomeScreen() {
                     onPress={() => void applyAccessibilityProfile(id)}
                     accessibilityRole="radio"
                     accessibilityState={{ checked: selected }}
-                    className={`min-h-11 px-compact py-xs rounded-full border justify-center ${
+                    className={`min-h-11 px-compact py-minimal rounded-full border justify-center ${
                       selected
                         ? 'bg-primary border-primary'
                         : 'bg-surface border-border active:bg-pale-mint'

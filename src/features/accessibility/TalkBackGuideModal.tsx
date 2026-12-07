@@ -65,7 +65,7 @@ export function TalkBackGuideModal({
                 key={sec.title}
                 accessible
                 accessibilityLabel={`${sec.title}. ${sec.body}`}
-                className="bg-surface border border-border rounded-md p-standard gap-xs"
+                className="bg-surface border border-border rounded-md p-standard gap-minimal"
               >
                 <View className="flex-row items-center gap-sm">
                   <MaterialIcons name={sec.icon} size={20} color={Colors.primary} />

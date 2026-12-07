@@ -136,7 +136,7 @@ export function SecondaryButton({
           ? { borderColor: a11yTheme.borderColor, borderWidth: 2 }
           : undefined
       }
-      className={`${compact ? 'min-h-11 px-sm py-sm gap-xs' : 'min-h-12 px-standard py-compact gap-sm'} rounded-input border flex-row items-center justify-center ${bgClass} ${
+      className={`${compact ? 'min-h-11 px-sm py-sm gap-minimal' : 'min-h-12 px-standard py-compact gap-sm'} rounded-input border flex-row items-center justify-center ${bgClass} ${
         disabled ? 'opacity-50' : ''
       }`}
     >

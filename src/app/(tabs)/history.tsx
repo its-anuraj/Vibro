@@ -160,7 +160,7 @@ export default function HistoryScreen() {
       />
 
       <View className="px-section flex-1 gap-compact">
-        <View className="flex-row items-center gap-xs">
+        <View className="flex-row items-center gap-minimal">
           <View className="relative flex-1 justify-center">
             <View className="absolute left-3 z-10" pointerEvents="none">
               <MaterialIcons name="search" size={20} color={Colors.onSurfaceVariant} />
@@ -232,7 +232,7 @@ export default function HistoryScreen() {
                     </Text>
                   </View>
 
-                  <View className="flex-row items-center gap-xs">
+                  <View className="flex-row items-center gap-minimal">
                     <SpeakerButton
                       speechId={`history_${item.id}`}
                       ownerId={playbackOwnerId}

@@ -388,7 +388,7 @@ export default function QuizSessionScreen() {
               {difficulty === 'beginner' ? 'Lesson' : 'Question'} {currentIndex + 1} of{' '}
               {questions.length}
             </Text>
-            <View className="flex-row items-center gap-xs">
+            <View className="flex-row items-center gap-minimal">
               <MicrophoneButton
                 ownerId="screen_quiz_session_voice"
                 label="Voice"

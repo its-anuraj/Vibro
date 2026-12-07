@@ -39,8 +39,15 @@ interface SpeechRecognitionNativeShape {
 const NativeSpeechRecognizer =
   requireOptionalNativeModule<SpeechRecognitionNativeShape>('ExpoSpeechRecognition');
 
+interface ActiveVoiceSessionController {
+  ownerId: string;
+  stopAndFinalize: () => void;
+  cancel: () => void;
+}
+
 let activeSpeechSeq = 0;
 let activeMicCleanup: (() => void) | null = null;
+let activeVoiceSession: ActiveVoiceSessionController | null = null;
 
 export interface VoiceRecognitionAvailability {
   supported: boolean;
@@ -322,6 +329,7 @@ export async function requestVoiceCommandPermission(): Promise<MicPermissionOutc
 
 export function startPushToTalkSession(handlers: {
   locale?: string;
+  continuous?: boolean;
   onResult: (event: ExpoSpeechRecognitionResultEvent) => void;
   onError: (event: ExpoSpeechRecognitionErrorEvent) => void;
   onEnd: () => void;
@@ -349,7 +357,8 @@ export function startPushToTalkSession(handlers: {
       lang: resolvedLocale,
       interimResults: true,
       maxAlternatives: 1,
-      continuous: false,
+      continuous: handlers.continuous ?? false,
+      addsPunctuation: true,
       requiresOnDeviceRecognition: preferOffline,
     });
   } catch {
@@ -388,12 +397,15 @@ export function abortPushToTalkSession(): void {
 function mapRecognitionErrorMessage(code: string | undefined, rawMessage: string | undefined): string {
   switch (code) {
     case 'no-speech':
+    case 'speech-timeout':
       return 'No speech was detected. Please speak closer to the microphone and try again.';
     case 'network':
       return 'Network recognition unavailable. Check connectivity or use keyboard input.';
     case 'not-allowed':
     case 'service-not-allowed':
       return 'Microphone or speech service is unavailable or blocked.';
+    case 'interrupted':
+      return 'Voice recording was interrupted. Tap Retry to speak again or type your message.';
     case 'audio-capture':
       return 'Microphone audio could not be captured. Another app may be using it.';
     case 'language-not-supported':
@@ -405,14 +417,249 @@ function mapRecognitionErrorMessage(code: string | undefined, rawMessage: string
   }
 }
 
+function normalizeEchoComparable(value: string): string {
+  return normalizeParserText(value)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isLikelyAnnouncementEcho(
+  transcript: string,
+  announcement: string | undefined,
+  micStartedAt: number,
+  committedChunkCount: number,
+  nowMs = Date.now()
+): boolean {
+  if (!announcement || committedChunkCount > 0) return false;
+  if (micStartedAt <= 0 || nowMs - micStartedAt > 900) return false;
+  const cleanTranscript = normalizeEchoComparable(transcript);
+  const cleanAnnouncement = normalizeEchoComparable(announcement);
+  return Boolean(cleanTranscript && cleanAnnouncement && cleanTranscript === cleanAnnouncement);
+}
+
+/**
+ * Combines segmented or cumulative STT results without duplicating phrases.
+ */
+export function mergeVoiceTranscriptSegment(
+  committedChunks: string[],
+  rawSegment: string,
+  isFinal: boolean
+): { committedChunks: string[]; combined: string } {
+  const segment = normalizeParserText(rawSegment);
+  const base = committedChunks.join(' ').trim();
+  if (!segment) {
+    return { committedChunks, combined: base };
+  }
+
+  const baseLower = base.toLowerCase();
+  const segLower = segment.toLowerCase();
+
+  if (baseLower && (segLower === baseLower || baseLower.endsWith(` ${segLower}`))) {
+    return { committedChunks, combined: base };
+  }
+
+  if (baseLower && segLower.startsWith(`${baseLower} `)) {
+    return {
+      committedChunks: isFinal ? [segment] : committedChunks,
+      combined: segment,
+    };
+  }
+
+  const combined = base ? `${base} ${segment}` : segment;
+  return {
+    committedChunks: isFinal ? [...committedChunks, segment] : committedChunks,
+    combined,
+  };
+}
+
+/**
+ * Plays a pre-recognition voice prompt ("Speak now.") and resolves only once
+ * TTS playback finishes and audio output has settled so the microphone never
+ * captures the announcement.
+ */
+function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+}
+
+export async function speakPromptAndWait(
+  rawText: string,
+  options: {
+    id?: string;
+    ownerId?: string;
+    postSpeechGuardMs?: number;
+    maxWaitMs?: number;
+    isCancelled?: () => boolean;
+    registerAbort?: (abortFn: () => void) => void;
+  } = {}
+): Promise<boolean> {
+  const text = normalizeParserText(rawText);
+  if (!text) return true;
+  if (options.isCancelled?.()) return false;
+
+  const prefs = usePreferencesStore.getState();
+  const speechSeq = ++activeSpeechSeq;
+  const speechId = options.id ?? `prompt_${speechSeq}`;
+  const speechOwner = options.ownerId ?? null;
+  const resolvedLanguage = prefs.speechLanguage ?? 'en-US';
+  const resolvedRate = prefs.speechRate ?? 1.0;
+  const echoGuardMs = options.postSpeechGuardMs ?? (Platform.OS === 'web' ? 0 : 180);
+  const maxWaitMs = options.maxWaitMs ?? 2400;
+
+  try {
+    if (typeof Speech.stop === 'function') {
+      await Speech.stop();
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  if (options.isCancelled?.()) return false;
+  if (typeof Speech.speak !== 'function') {
+    return true;
+  }
+
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    let maxTimer: ReturnType<typeof setTimeout> | null = null;
+    let guardTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearTimers = () => {
+      if (maxTimer) {
+        clearTimeout(maxTimer);
+        maxTimer = null;
+      }
+      if (guardTimer) {
+        clearTimeout(guardTimer);
+        guardTimer = null;
+      }
+    };
+
+    const finish = (completed: boolean, applyGuard: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+
+      const completeNow = async () => {
+        try {
+          if (typeof Speech.stop === 'function') {
+            await Speech.stop();
+          }
+        } catch {
+          // Non-fatal
+        }
+
+        if (options.isCancelled?.()) {
+          resolve(false);
+          return;
+        }
+
+        if (applyGuard && echoGuardMs > 0) {
+          guardTimer = setTimeout(() => {
+            guardTimer = null;
+            resolve(!options.isCancelled?.());
+          }, echoGuardMs);
+          unrefTimer(guardTimer);
+        } else {
+          resolve(completed && !options.isCancelled?.());
+        }
+      };
+
+      void completeNow();
+    };
+
+    options.registerAbort?.(() => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      if (typeof Speech.stop === 'function') {
+        void Promise.resolve(Speech.stop()).catch(() => undefined);
+      }
+      resolve(false);
+    });
+
+    maxTimer = setTimeout(() => {
+      finish(true, false);
+    }, maxWaitMs);
+    unrefTimer(maxTimer);
+
+    useSpeechStore.getState().setSpeechState({
+      speechStatus: 'playing',
+      activeSpeechId: speechId,
+      activeSpeechOwner: speechOwner,
+      activeSpeechText: text,
+      lastSpokenText: text,
+      speechError: null,
+    });
+
+    try {
+      Speech.speak(text, {
+        language: resolvedLanguage,
+        rate: resolvedRate,
+        pitch: 1.0,
+        onStart: () => {
+          if (speechSeq !== activeSpeechSeq) return;
+          useSpeechStore.getState().setSpeechState({ speechStatus: 'playing' });
+        },
+        onDone: () => {
+          if (speechSeq === activeSpeechSeq) {
+            useSpeechStore.getState().setSpeechState({
+              speechStatus: 'completed',
+              activeSpeechId: null,
+              activeSpeechOwner: null,
+            });
+          }
+          finish(true, true);
+        },
+        onStopped: () => {
+          if (speechSeq === activeSpeechSeq) {
+            useSpeechStore.getState().setSpeechState({
+              speechStatus: 'stopped',
+              activeSpeechId: null,
+              activeSpeechOwner: null,
+            });
+          }
+          finish(!options.isCancelled?.(), false);
+        },
+        onError: () => {
+          if (speechSeq === activeSpeechSeq) {
+            useSpeechStore.getState().setSpeechState({
+              speechStatus: 'error',
+              activeSpeechId: null,
+              activeSpeechOwner: null,
+              speechError: 'Device spoken audio output could not play.',
+            });
+          }
+          finish(true, false);
+        },
+      });
+    } catch {
+      useSpeechStore.getState().setSpeechState({
+        speechStatus: 'error',
+        activeSpeechId: null,
+        activeSpeechOwner: null,
+      });
+      finish(true, false);
+    }
+  });
+}
+
 /**
  * Managed high-level Speech-to-Text controller backing MicrophoneButton & ListeningIndicator.
- * Guarantees no audio recording storage, stops overlapping TTS before listening, enforces
- * permission/availability states cleanly, and cleans up reliably on screen unmount/cancel.
+ * Guarantees no audio recording storage, completes any pre-start announcement before opening
+ * the microphone, enforces permission/availability states cleanly, and avoids duplicate transcripts.
  */
 export async function startManagedVoiceRecognition(params: {
   ownerId: string;
   locale?: string;
+  preStartAnnouncement?: string;
+  continuous?: boolean;
+  manualFinalizeOnStop?: boolean;
+  postSpeechGuardMs?: number;
+  announcementTimeoutMs?: number;
   onInterimTranscript?: (text: string) => void;
   onFinalTranscript: (text: string, confidence: number) => void;
 }): Promise<() => void> {
@@ -449,35 +696,55 @@ export async function startManagedVoiceRecognition(params: {
     return () => undefined;
   }
 
-  // Never speak over live microphone capture
-  await stopSpeech();
-
+  activeVoiceSession?.cancel();
+  activeVoiceSession = null;
   activeMicCleanup?.();
   activeMicCleanup = null;
 
+  await stopSpeech();
+
+  let cancelled = false;
+  let finalized = false;
+  let userStopRequested = false;
+  let recognizerStarted = false;
+  let recognizerEnded = false;
+  let micStartedAt = 0;
+  let committedChunks: string[] = [];
   let latestText = '';
   let latestConfidence = 1.0;
-  let finalized = false;
+  let unsub: () => void = () => undefined;
+  let abortPrompt: (() => void) | null = null;
+  let stopFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  useSpeechStore.getState().setMicState({
-    micStatus: 'listening',
-    activeMicOwner: params.ownerId,
-    micTranscript: '',
-    micError: null,
-  });
+  const clearFlushTimer = () => {
+    if (stopFlushTimer) {
+      clearTimeout(stopFlushTimer);
+      stopFlushTimer = null;
+    }
+  };
 
   const finalize = (text: string, conf: number) => {
-    if (finalized) return;
+    if (finalized || cancelled) return;
     finalized = true;
-    const clean = text.trim();
+    clearFlushTimer();
+    unsub();
+    if (activeVoiceSession === controller) {
+      activeVoiceSession = null;
+    }
+    if (activeMicCleanup === cleanup) {
+      activeMicCleanup = null;
+    }
+
+    const clean = normalizeParserText(text);
     if (!clean) {
       useSpeechStore.getState().setMicState({
         micStatus: 'error',
         activeMicOwner: params.ownerId,
-        micError: 'No speech detected. Tap retry to speak again.',
+        micError: 'No speech was detected. Tap Retry to speak again.',
       });
       return;
     }
+
     useSpeechStore.getState().setMicState({
       micStatus: 'completed',
       activeMicOwner: params.ownerId,
@@ -487,26 +754,162 @@ export async function startManagedVoiceRecognition(params: {
     params.onFinalTranscript(clean, conf);
   };
 
-  const unsub = startPushToTalkSession({
+  const cleanup = () => {
+    cancelled = true;
+    finalized = true;
+    clearFlushTimer();
+    abortPrompt?.();
+    abortPrompt = null;
+    unsub();
+    if (activeVoiceSession === controller) {
+      activeVoiceSession = null;
+    }
+    if (activeMicCleanup === cleanup) {
+      activeMicCleanup = null;
+      if (recognizerStarted && !recognizerEnded) {
+        abortPushToTalkSession();
+      }
+    }
+  };
+
+  const controller: ActiveVoiceSessionController = {
+    ownerId: params.ownerId,
+    stopAndFinalize: () => {
+      if (cancelled || finalized) return;
+      userStopRequested = true;
+
+      if (!recognizerStarted) {
+        abortPrompt?.();
+        abortPrompt = null;
+        finalize('', 1.0);
+        return;
+      }
+
+      if (recognizerEnded) {
+        finalize(latestText, latestConfidence);
+        return;
+      }
+
+      useSpeechStore.getState().setMicState({ micStatus: 'processing' });
+      stopPushToTalkSession();
+
+      clearFlushTimer();
+      stopFlushTimer = setTimeout(() => {
+        stopFlushTimer = null;
+        if (!finalized && !cancelled) {
+          finalize(latestText, latestConfidence);
+        }
+      }, 900);
+      unrefTimer(stopFlushTimer);
+    },
+    cancel: () => {
+      cleanup();
+      useSpeechStore.getState().resetMicState();
+    },
+  };
+
+  activeVoiceSession = controller;
+  activeMicCleanup = cleanup;
+
+  if (params.preStartAnnouncement) {
+    useSpeechStore.getState().setMicState({
+      micStatus: 'preparing',
+      activeMicOwner: params.ownerId,
+      micTranscript: '',
+      micError: null,
+    });
+
+    const ready = await speakPromptAndWait(params.preStartAnnouncement, {
+      id: `${params.ownerId}_prompt`,
+      ownerId: params.ownerId,
+      postSpeechGuardMs: params.postSpeechGuardMs,
+      maxWaitMs: params.announcementTimeoutMs,
+      isCancelled: () => cancelled || finalized || userStopRequested,
+      registerAbort: (fn) => {
+        abortPrompt = fn;
+      },
+    });
+    abortPrompt = null;
+
+    if (!ready || cancelled || finalized || userStopRequested) {
+      return cleanup;
+    }
+  }
+
+  useSpeechStore.getState().setMicState({
+    micStatus: 'listening',
+    activeMicOwner: params.ownerId,
+    micTranscript: '',
+    micError: null,
+  });
+
+  micStartedAt = Date.now();
+  recognizerStarted = true;
+
+  unsub = startPushToTalkSession({
     locale: params.locale,
+    continuous: params.continuous ?? false,
     onResult: (event) => {
+      if (cancelled || finalized) return;
       const top = event.results?.[0];
       if (!top) return;
       const transcript = top.transcript ?? '';
+      if (
+        isLikelyAnnouncementEcho(
+          transcript,
+          params.preStartAnnouncement,
+          micStartedAt,
+          committedChunks.length
+        )
+      ) {
+        return;
+      }
+
       const conf = typeof top.confidence === 'number' ? top.confidence : -1;
-      latestText = transcript;
+      const merged = mergeVoiceTranscriptSegment(
+        committedChunks,
+        transcript,
+        Boolean(event.isFinal)
+      );
+      committedChunks = merged.committedChunks;
+      latestText = merged.combined;
       latestConfidence = conf;
+
+      const shouldAutoFinalize = !params.manualFinalizeOnStop || userStopRequested;
       useSpeechStore.getState().setMicState({
-        micStatus: event.isFinal ? 'processing' : 'listening',
-        micTranscript: transcript,
+        micStatus: event.isFinal && shouldAutoFinalize ? 'processing' : 'listening',
+        micTranscript: merged.combined,
       });
-      params.onInterimTranscript?.(transcript);
-      if (event.isFinal) {
-        finalize(transcript, conf);
+      if (merged.combined) {
+        params.onInterimTranscript?.(merged.combined);
+      }
+
+      if (event.isFinal && shouldAutoFinalize) {
+        finalize(merged.combined, conf);
       }
     },
     onError: (err) => {
+      recognizerEnded = true;
+      clearFlushTimer();
+      if (cancelled || finalized || err?.error === 'aborted') {
+        return;
+      }
+      if (
+        userStopRequested &&
+        latestText.trim().length > 0 &&
+        (err?.error === 'no-speech' || err?.error === 'speech-timeout')
+      ) {
+        finalize(latestText, latestConfidence);
+        return;
+      }
       finalized = true;
+      unsub();
+      if (activeVoiceSession === controller) {
+        activeVoiceSession = null;
+      }
+      if (activeMicCleanup === cleanup) {
+        activeMicCleanup = null;
+      }
       useSpeechStore.getState().setMicState({
         micStatus: err?.error === 'not-allowed' ? 'permission_denied' : 'error',
         activeMicOwner: params.ownerId,
@@ -514,27 +917,42 @@ export async function startManagedVoiceRecognition(params: {
       });
     },
     onEnd: () => {
-      if (!finalized) {
+      recognizerEnded = true;
+      clearFlushTimer();
+      if (cancelled || finalized) return;
+      if (!params.manualFinalizeOnStop || userStopRequested) {
         finalize(latestText, latestConfidence);
+        return;
+      }
+      if (!latestText.trim()) {
+        finalized = true;
+        unsub();
+        if (activeVoiceSession === controller) {
+          activeVoiceSession = null;
+        }
+        if (activeMicCleanup === cleanup) {
+          activeMicCleanup = null;
+        }
+        useSpeechStore.getState().setMicState({
+          micStatus: 'error',
+          activeMicOwner: params.ownerId,
+          micError: 'No speech was detected. Tap Retry to speak again.',
+        });
       }
     },
   });
 
-  const cleanup = () => {
-    finalized = true;
-    unsub();
-    if (activeMicCleanup === cleanup) {
-      activeMicCleanup = null;
-      abortPushToTalkSession();
-    }
-  };
-  activeMicCleanup = cleanup;
   return cleanup;
 }
 
 export function stopManagedVoiceRecognition(ownerId?: string): void {
   const store = useSpeechStore.getState();
   if (ownerId && store.activeMicOwner && store.activeMicOwner !== ownerId) return;
+
+  if (activeVoiceSession && (!ownerId || activeVoiceSession.ownerId === ownerId)) {
+    activeVoiceSession.stopAndFinalize();
+    return;
+  }
 
   if (store.micStatus === 'listening') {
     store.setMicState({ micStatus: 'processing' });
@@ -545,6 +963,11 @@ export function stopManagedVoiceRecognition(ownerId?: string): void {
 export function cancelManagedVoiceRecognition(ownerId?: string): void {
   const store = useSpeechStore.getState();
   if (ownerId && store.activeMicOwner && store.activeMicOwner !== ownerId) return;
+
+  if (activeVoiceSession && (!ownerId || activeVoiceSession.ownerId === ownerId)) {
+    activeVoiceSession.cancel();
+    return;
+  }
 
   activeMicCleanup?.();
   activeMicCleanup = null;

@@ -163,8 +163,8 @@ export default function ProfileScreen() {
         {/* Local Stats */}
         <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
           <Text className="font-headline text-headline-sm text-on-surface">Your Activity</Text>
-          <View className="flex-row gap-xs">
-            <View className="flex-1 bg-pale-mint rounded-sm px-xs py-sm items-center">
+          <View className="flex-row gap-minimal">
+            <View className="flex-1 bg-pale-mint rounded-sm px-minimal py-sm items-center">
               <Text
                 className="font-headline text-headline-md text-primary"
                 style={{ fontVariant: ['tabular-nums'] }}
@@ -180,7 +180,7 @@ export default function ProfileScreen() {
                 History
               </Text>
             </View>
-            <View className="flex-1 bg-pale-mint rounded-sm px-xs py-sm items-center">
+            <View className="flex-1 bg-pale-mint rounded-sm px-minimal py-sm items-center">
               <Text
                 className="font-headline text-headline-md text-primary"
                 style={{ fontVariant: ['tabular-nums'] }}
@@ -196,7 +196,7 @@ export default function ProfileScreen() {
                 Custom
               </Text>
             </View>
-            <View className="flex-1 bg-pale-mint rounded-sm px-xs py-sm items-center">
+            <View className="flex-1 bg-pale-mint rounded-sm px-minimal py-sm items-center">
               <Text
                 className="font-headline text-headline-md text-primary"
                 style={{ fontVariant: ['tabular-nums'] }}
@@ -212,7 +212,7 @@ export default function ProfileScreen() {
                 Saved
               </Text>
             </View>
-            <View className="flex-1 bg-pale-mint rounded-sm px-xs py-sm items-center">
+            <View className="flex-1 bg-pale-mint rounded-sm px-minimal py-sm items-center">
               <Text
                 className="font-headline text-headline-md text-primary"
                 style={{ fontVariant: ['tabular-nums'] }}

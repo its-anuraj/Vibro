@@ -19,7 +19,7 @@ export function CategoryChip({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected }}
-      className={`min-h-9 px-compact py-xs rounded-full border items-center justify-center ${
+      className={`min-h-9 px-compact py-minimal rounded-full border items-center justify-center ${
         selected
           ? 'bg-primary border-primary'
           : 'bg-pure-white border-border active:bg-pale-mint'

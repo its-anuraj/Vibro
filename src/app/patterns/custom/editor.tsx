@@ -261,12 +261,12 @@ export default function CustomPatternEditorScreen() {
             </View>
           ) : null}
 
-          <View className="flex-row gap-xs">
+          <View className="flex-row gap-minimal">
             <Pressable
               onPress={() => handleAddSegment('short')}
               accessibilityRole="button"
               accessibilityLabel="Add short pulse"
-              className="flex-1 min-h-11 px-xs rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
+              className="flex-1 min-h-11 px-minimal rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
             >
               <Text
                 className="font-label-bold text-label-sm text-on-soft-mint text-center"
@@ -281,7 +281,7 @@ export default function CustomPatternEditorScreen() {
               onPress={() => handleAddSegment('long')}
               accessibilityRole="button"
               accessibilityLabel="Add long pulse"
-              className="flex-1 min-h-11 px-xs rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
+              className="flex-1 min-h-11 px-minimal rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
             >
               <Text
                 className="font-label-bold text-label-sm text-on-soft-mint text-center"
@@ -296,7 +296,7 @@ export default function CustomPatternEditorScreen() {
               onPress={() => handleAddSegment('pause')}
               accessibilityRole="button"
               accessibilityLabel="Add pause"
-              className="flex-1 min-h-11 px-xs rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
+              className="flex-1 min-h-11 px-minimal rounded-input bg-pale-mint border border-border items-center justify-center active:bg-soft-mint"
             >
               <Text
                 className="font-label-bold text-label-sm text-on-surface-variant text-center"
@@ -314,7 +314,7 @@ export default function CustomPatternEditorScreen() {
               }}
               accessibilityRole="button"
               accessibilityLabel="Remove selected or last segment"
-              className="flex-1 min-h-11 px-xs rounded-input bg-pure-white border border-border items-center justify-center active:bg-soft-sky"
+              className="flex-1 min-h-11 px-minimal rounded-input bg-pure-white border border-border items-center justify-center active:bg-soft-sky"
             >
               <Text
                 className="font-label-bold text-label-sm text-on-surface-variant text-center"
@@ -340,7 +340,7 @@ export default function CustomPatternEditorScreen() {
                     <Pressable
                       key={p}
                       onPress={() => setDurationPreset(p)}
-                      className={`flex-1 min-h-11 px-xs rounded-sm border items-center justify-center ${
+                      className={`flex-1 min-h-11 px-minimal rounded-sm border items-center justify-center ${
                         active
                           ? 'bg-soft-mint border-primary'
                           : 'bg-pure-white border-border'
@@ -373,7 +373,7 @@ export default function CustomPatternEditorScreen() {
                     <Pressable
                       key={cnt}
                       onPress={() => setRepeatCount(cnt)}
-                      className={`flex-1 min-h-11 px-xs rounded-sm border items-center justify-center ${
+                      className={`flex-1 min-h-11 px-minimal rounded-sm border items-center justify-center ${
                         active
                           ? 'bg-soft-mint border-primary'
                           : 'bg-pure-white border-border'

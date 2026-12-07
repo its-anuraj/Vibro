@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { IconButton, PrimaryButton, SectionHeader } from '@/components/ui/Buttons';
 import { Toast } from '@/components/ui/InteractiveControls';
@@ -13,8 +13,9 @@ import {
   MicrophoneButton,
   SpeakerButton,
 } from '@/features/accessibility/components/AudioAccessibilityControls';
+import { useAppAuth } from '@/features/auth/AuthContext';
 import { playHapticSegments, stopPlayback } from '@/features/haptics/playback/coordinator';
-import { parseGlobalVoiceCommand } from '@/features/voice/voiceCommands';
+import { understandUserMessage } from '@/features/translator/engine/messageUnderstanding';
 import {
   useCustomPatterns,
   useFavoritePatternIds,
@@ -22,23 +23,43 @@ import {
 } from '@/hooks/useDataQueries';
 import { useDynamicGreeting } from '@/hooks/useDynamicGreeting';
 import { usePlaybackLifecycle } from '@/hooks/usePlaybackLifecycle';
-import { speakAccessible } from '@/services/voice/speechService';
+import { MessageInputSchema } from '@/schemas/semantic';
+import {
+  stopAllVoiceAndAudio,
+  stopManagedVoiceRecognition,
+} from '@/services/voice/speechService';
 import { useNotificationStore } from '@/store/notificationStore';
 import { usePlaybackStore } from '@/store/playbackStore';
+import { useSpeechStore } from '@/store/speechStore';
 import { useTranslatorStore } from '@/store/translatorStore';
 import { Colors } from '@/theme/tokens';
+
+const HOME_VOICE_OWNER_ID = 'screen_home_voice';
 
 export default function HomeScreen() {
   const playbackOwnerId = usePlaybackLifecycle('screen_home');
   const router = useRouter();
   const greeting = useDynamicGreeting();
+  const { isSignedIn, getToken } = useAppAuth();
   const startDraftFromHome = useTranslatorStore((s) => s.startDraftFromHome);
+  const setTranslating = useTranslatorStore((s) => s.setTranslating);
+  const setUnderstandingResult = useTranslatorStore((s) => s.setUnderstandingResult);
+  const compileRichPattern = useTranslatorStore((s) => s.compileRichPattern);
+  const setTranslationError = useTranslatorStore((s) => s.setTranslationError);
+
   const [draft, setDraft] = useState('');
   const [sampleIdx, setSampleIdx] = useState(0);
   const [voiceStatusNote, setVoiceStatusNote] = useState<string | null>(null);
+  const [isVoiceTranslating, setIsVoiceTranslating] = useState(false);
+  const [voiceRetryNonce, setVoiceRetryNonce] = useState(0);
+
+  const mountedRef = useRef(true);
+  const draftBeforeVoiceRef = useRef('');
+  const translatingVoiceRef = useRef(false);
 
   const playbackStatus = usePlaybackStore((s) => s.status);
   const activePatternId = usePlaybackStore((s) => s.activePatternId);
+  const capabilities = usePlaybackStore((s) => s.capabilities);
   const notificationStatus = useNotificationStore((s) => s.status);
 
   const { data: customPatterns = [] } = useCustomPatterns();
@@ -83,50 +104,85 @@ export default function HomeScreen() {
 
   const homeSummaryText = `${greeting}. Convert Message to Touch is ready. Quick actions: Explore Patterns, Start Learning, Create Pattern. Notification Alerts: ${notifSummary}`;
 
-  const handleHomeVoiceTranscript = (finalText: string) => {
-    const cmd = parseGlobalVoiceCommand(finalText);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      void stopAllVoiceAndAudio(HOME_VOICE_OWNER_ID);
+    };
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        void stopAllVoiceAndAudio(HOME_VOICE_OWNER_ID);
+      };
+    }, [])
+  );
+
+  const handleVoiceStart = () => {
+    draftBeforeVoiceRef.current = draft;
     setVoiceStatusNote(null);
-    switch (cmd.type) {
-      case 'open_create':
-        announceAccessibilityMessage('Opening Create screen.');
-        router.push('/(tabs)/create');
-        break;
-      case 'open_learn':
-      case 'open_practice':
-        announceAccessibilityMessage('Opening Learn screen.');
-        router.push('/(tabs)/learn');
-        break;
-      case 'open_history':
-        announceAccessibilityMessage('Opening History screen.');
-        router.push('/(tabs)/history');
-        break;
-      case 'open_patterns':
-        announceAccessibilityMessage('Opening Pattern Library.');
-        router.push('/patterns');
-        break;
-      case 'open_notifications':
-        announceAccessibilityMessage('Opening Notification Alerts.');
-        router.push('/(tabs)/notifications' as never);
-        break;
-      case 'open_settings':
-        announceAccessibilityMessage('Opening Settings and Accessibility.');
-        router.push('/profile');
-        break;
-      case 'read_summary':
-        void speakAccessible(homeSummaryText, {
-          id: 'home_summary',
-          ownerId: playbackOwnerId,
-          force: true,
-        });
-        break;
-      case 'unsupported':
-      default:
-        setDraft(finalText);
-        setVoiceStatusNote(
-          `Captured "${finalText}" into draft. Review or tap Translate Message.`
-        );
-        announceAccessibilityMessage(`Captured draft message: ${finalText}`);
-        break;
+  };
+
+  const handleVoiceCancel = () => {
+    translatingVoiceRef.current = false;
+    setIsVoiceTranslating(false);
+    setDraft(draftBeforeVoiceRef.current);
+    setVoiceStatusNote(null);
+  };
+
+  const handleHomeVoiceFinalTranscript = async (finalText: string) => {
+    const cleanText = finalText.trim();
+    if (!cleanText || translatingVoiceRef.current) return;
+
+    const parsed = MessageInputSchema.safeParse({ message: cleanText });
+    if (!parsed.success) {
+      setDraft(cleanText);
+      setVoiceStatusNote(
+        parsed.error.issues[0]?.message ?? 'Please enter a valid message to translate.'
+      );
+      return;
+    }
+
+    setDraft(cleanText);
+    setVoiceStatusNote(null);
+    startDraftFromHome(cleanText);
+
+    translatingVoiceRef.current = true;
+    setIsVoiceTranslating(true);
+    setTranslating(true);
+
+    try {
+      const token = isSignedIn ? await getToken() : null;
+      const result = await understandUserMessage(parsed.data.message, {
+        authToken: token,
+      });
+      if (!mountedRef.current) return;
+
+      setUnderstandingResult(result);
+      const outcome = compileRichPattern(capabilities);
+      useSpeechStore.getState().resetMicState();
+
+      if (!result.requiresConfirmation && outcome.playable && outcome.pattern) {
+        announceAccessibilityMessage(`Translated to ${outcome.pattern.name}.`);
+        router.push('/translator/result');
+      } else {
+        announceAccessibilityMessage(`Detected ${result.eventLabel}. Review message details.`);
+        router.push('/translator');
+      }
+    } catch {
+      if (!mountedRef.current) return;
+      const fallbackErr =
+        "We couldn't translate that voice message right now. Review your draft or tap Translate Message.";
+      setTranslationError(fallbackErr);
+      setVoiceStatusNote(fallbackErr);
+      useSpeechStore.getState().resetMicState();
+    } finally {
+      translatingVoiceRef.current = false;
+      if (mountedRef.current) {
+        setIsVoiceTranslating(false);
+      }
     }
   };
 
@@ -153,7 +209,7 @@ export default function HomeScreen() {
               <Text className="font-headline text-headline-md text-on-surface flex-1">
                 Convert Message to Touch
               </Text>
-              <View className="flex-row items-center gap-xs shrink-0">
+              <View className="flex-row items-center gap-minimal shrink-0">
                 <SpeakerButton
                   speechId="home_summary"
                   ownerId={playbackOwnerId}
@@ -163,15 +219,26 @@ export default function HomeScreen() {
                   accessibilityLabel="Listen to Home summary"
                 />
                 <MicrophoneButton
-                  ownerId="screen_home_voice"
+                  ownerId={HOME_VOICE_OWNER_ID}
                   compact
                   label="Voice"
+                  activeLabel="Listening"
+                  activeTone="mint"
+                  preStartAnnouncement="Speak now."
+                  continuous
+                  manualFinalizeOnStop
+                  retryNonce={voiceRetryNonce}
+                  disabled={isVoiceTranslating}
+                  onBeforeStart={handleVoiceStart}
+                  onCancel={handleVoiceCancel}
                   accessibilityLabel="Voice dictation or navigation command"
                   onInterimTranscript={(interim) => {
                     setVoiceStatusNote(null);
                     setDraft(interim);
                   }}
-                  onFinalTranscript={handleHomeVoiceTranscript}
+                  onFinalTranscript={(text) => {
+                    void handleHomeVoiceFinalTranscript(text);
+                  }}
                 />
               </View>
             </View>
@@ -180,7 +247,17 @@ export default function HomeScreen() {
             </Text>
           </View>
 
-          <ListeningIndicator ownerId="screen_home_voice" />
+          <ListeningIndicator
+            ownerId={HOME_VOICE_OWNER_ID}
+            variant="minimal"
+            idlePrompt="Speak naturally now."
+            primaryActionLabel="Stop & Translate"
+            processingLabel="Translating..."
+            isBusy={isVoiceTranslating}
+            onCancel={handleVoiceCancel}
+            onPrimaryAction={() => stopManagedVoiceRecognition(HOME_VOICE_OWNER_ID)}
+            onRetry={() => setVoiceRetryNonce((n) => n + 1)}
+          />
           {voiceStatusNote ? <Toast message={voiceStatusNote} tone="info" /> : null}
 
           <View className="relative">

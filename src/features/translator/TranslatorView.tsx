@@ -147,7 +147,7 @@ export function TranslatorView({ showBack = false }: { showBack?: boolean }) {
           placeholder="Type any instruction, alert, or status update..."
           error={validationError}
           headerAccessory={
-            <View className="flex-row items-center gap-xs">
+            <View className="flex-row items-center gap-minimal">
               {(messageInput ?? '').trim().length > 0 ? (
                 <SpeakerButton
                   speechId="create_typed_message"

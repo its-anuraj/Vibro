@@ -126,7 +126,7 @@ export function AppHeader({
                       }
                     : undefined
                 }
-                numberOfLines={singleLineTitle ? 2 : 1}
+                numberOfLines={2}
               >
                 {subtitle}
               </Text>

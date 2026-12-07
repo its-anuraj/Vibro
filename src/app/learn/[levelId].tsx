@@ -309,7 +309,7 @@ export default function LessonDetailScreen() {
                   accessibilityRole="button"
                   accessibilityLabel={`Lesson ${idx + 1}: ${item.title}${isCompleted ? ', completed' : ''}`}
                   accessibilityState={{ selected: active }}
-                  className={`min-h-11 px-standard py-sm rounded-full border flex-row items-center gap-xs ${
+                  className={`min-h-11 px-standard py-sm rounded-full border flex-row items-center gap-minimal ${
                     active
                       ? 'bg-primary border-primary'
                       : isCompleted
@@ -463,7 +463,7 @@ export default function LessonDetailScreen() {
             <View className="flex-1">
               <SectionHeader title="Practice Check" />
             </View>
-            <View className="flex-row items-center gap-xs">
+            <View className="flex-row items-center gap-minimal">
               <SpeakerButton
                 speechId={`lesson_q_${lesson.lessonId}`}
                 ownerId={playbackOwnerId}

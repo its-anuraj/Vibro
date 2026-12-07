@@ -256,7 +256,7 @@ export function MessageDetailsCard({
           </Text>
         </View>
 
-        <View className="flex-row items-center gap-xs shrink-0">
+        <View className="flex-row items-center gap-minimal shrink-0">
           <SpeakerButton
             speechId="message_details_summary"
             ownerId="screen_create"
@@ -274,8 +274,8 @@ export function MessageDetailsCard({
       </View>
 
       {/* Rich Contextual Summary */}
-      <View className="bg-surface border border-border rounded-input p-compact gap-xs">
-        <View className="flex-row flex-wrap items-center justify-between gap-xs">
+      <View className="bg-surface border border-border rounded-input p-compact gap-minimal">
+        <View className="flex-row flex-wrap items-center justify-between gap-minimal">
           <Text className="font-label text-label-sm text-primary">
             Category: {understanding.categoryLabel}
           </Text>
