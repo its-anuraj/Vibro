@@ -44,7 +44,7 @@ export interface StopPlaybackOptions {
   clearQueue?: boolean;
 }
 
-const MAX_QUEUED_REQUESTS = 3;
+const MAX_QUEUED_REQUESTS = 12;
 const COMPLETION_TAIL_BUFFER_MS = 45;
 const MAX_PLAYBACK_WATCHDOG_MS = 30_000;
 
@@ -56,6 +56,7 @@ let nextRequestSeq = 0;
 let latestInteractiveSeq = 0;
 let coordinatorQueue: Promise<unknown> = Promise.resolve();
 let pendingQueue: QueuedPlaybackRequest[] = [];
+let activeRequestOptions: PlaybackRequestOptions | null = null;
 
 function clearPlaybackTimers(): void {
   for (const t of segmentTimers) {
@@ -220,15 +221,23 @@ export function stopPlayback(
 
   const prevOwnerId = store.activeOwnerId;
   const prevPatternId = store.activePatternId;
+  const stoppedActiveOptions = activeRequestOptions;
+  activeRequestOptions = null;
   playbackRunId += 1;
   clearPlaybackTimers();
+  let clearedQueued: QueuedPlaybackRequest[] = [];
   if (reason === 'stopped' || reason === 'idle' || options?.clearQueue) {
+    clearedQueued = pendingQueue;
     pendingQueue = [];
   }
 
   const wasActive = store.status === 'playing' || store.status === 'validating';
   if (wasActive) {
     store.setPlaybackState({ status: 'stopping' });
+    stoppedActiveOptions?.onPlaybackOutcome?.('stopped');
+  }
+  for (const item of clearedQueued) {
+    item.options.onPlaybackOutcome?.('stopped');
   }
 
   try {
@@ -259,6 +268,9 @@ function finalizeCompletedRun(runId: number): void {
   if (runId !== playbackRunId) return;
 
   clearPlaybackTimers();
+  const completedOptions = activeRequestOptions;
+  activeRequestOptions = null;
+  completedOptions?.onPlaybackOutcome?.('completed');
   const next = pendingQueue.shift();
 
   if (next) {
@@ -519,11 +531,13 @@ async function executePlaybackInternal(
     activePriority: currentState.activePriority,
     incomingPriority,
     source,
+    queueIfBusy: options.queueIfBusy,
   });
 
   if (transition === 'queue') {
     if (pendingQueue.length >= MAX_QUEUED_REQUESTS) {
-      pendingQueue.shift();
+      const dropped = pendingQueue.shift();
+      dropped?.options.onPlaybackOutcome?.('stopped');
     }
     pendingQueue.push({
       pattern,
@@ -626,6 +640,7 @@ async function executePlaybackInternal(
   playbackRunId += 1;
   const runId = playbackRunId;
   clearPlaybackTimers();
+  activeRequestOptions = options;
 
   store.setPlaybackState({
     status: 'validating',
@@ -706,6 +721,8 @@ async function executePlaybackInternal(
         lastErrorCode: errorCode,
         statusMessage: buildUserFriendlyErrorMessage(errorCode, hwResult.reason),
       });
+      activeRequestOptions = null;
+      options.onPlaybackOutcome?.('error');
       return false;
     }
 
@@ -775,6 +792,8 @@ async function executePlaybackInternal(
         lastErrorCode: 'NATIVE_PLAYBACK_ERROR',
         statusMessage: buildUserFriendlyErrorMessage('NATIVE_PLAYBACK_ERROR', message),
       });
+      activeRequestOptions = null;
+      options.onPlaybackOutcome?.('error');
     }
     return false;
   }
@@ -860,4 +879,38 @@ export async function playStandardSignal(
 ): Promise<boolean> {
   const pattern = encodeStandardSignal(signalId);
   return playEnginePattern(pattern, options);
+}
+
+/**
+ * Plays multiple notification patterns strictly in sequential FIFO order without overlap.
+ */
+export async function playPatternSequence(
+  items: { pattern: HapticEnginePattern; options?: PlaybackRequestOptions }[]
+): Promise<number> {
+  if (items.length === 0) return 0;
+
+  const first = items[0];
+  const sequencePriority = first.options?.priority ?? PLAYBACK_PRIORITY.MESSAGE_REMINDER;
+  const startedFirst = await playEnginePattern(first.pattern, {
+    ...first.options,
+    priority: sequencePriority,
+    queueIfBusy: false,
+  });
+
+  if (!startedFirst) {
+    return 0;
+  }
+
+  let acceptedCount = 1;
+  for (let i = 1; i < items.length && i < MAX_QUEUED_REQUESTS; i += 1) {
+    const item = items[i];
+    await playEnginePattern(item.pattern, {
+      ...item.options,
+      priority: sequencePriority,
+      queueIfBusy: true,
+    });
+    acceptedCount += 1;
+  }
+
+  return acceptedCount;
 }

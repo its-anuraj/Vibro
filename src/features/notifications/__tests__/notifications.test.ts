@@ -8,6 +8,10 @@ import {
   processIncomingNotification,
   resetNotificationProcessorState,
 } from '@/features/notifications/processor';
+import {
+  executeNotificationVoiceCommand,
+  parseNotificationVoiceIntent,
+} from '@/features/notifications/voiceCommands';
 import { NotificationEventRecord, RawNotificationPayloadSchema } from '@/schemas/notification';
 import { usePlaybackStore } from '@/store/playbackStore';
 import { usePreferencesStore } from '@/store/preferencesStore';
@@ -95,8 +99,8 @@ describe('Phase 2 Notification Classifier', () => {
         text: 'Missed call',
       })
     );
-    expect(missed.category).toBe('important_message');
-    expect(missed.signalId).toBe('IMPORTANT_MESSAGE');
+    expect(missed.category).toBe('missed_call');
+    expect(missed.signalId).toBe('MISSED_CALL');
     expect(missed.signalId).not.toBe('CALL');
   });
 
@@ -173,7 +177,7 @@ describe('Phase 2 Notification Classifier', () => {
           text: 'Your verification code is 491202',
         })
       ).signalId
-    ).toBe('IMPORTANT_MESSAGE');
+    ).toBe('OTP_CODE');
 
     expect(
       classifyIncomingNotification(
@@ -451,5 +455,243 @@ describe('Phase 2 Notification Processor & Safety Workflow', () => {
     expect(savedRecords).toHaveLength(1);
     expect(savedRecords[0].deliveryStatus).toBe('handled_in_background');
     expect(savedRecords[0].category).toBe('message');
+  });
+});
+
+describe('Vibro Intelligent Intent Classification, Noise Suppression & Voice Commands', () => {
+  beforeEach(() => {
+    resetNotificationProcessorState();
+    usePlaybackStore.getState().resetPlayback();
+    usePreferencesStore.setState({
+      vibrationEnabled: true,
+      quietHoursEnabled: false,
+    });
+    jest.clearAllMocks();
+  });
+
+  it('distinguishes payments, delivery updates, social alerts, app updates, fraud alerts, and multilingual phrasing', () => {
+    const payment = classifyIncomingNotification(
+      buildRaw({
+        packageName: 'com.google.android.apps.nbu.paisa.user',
+        appName: 'Google Pay',
+        title: 'Payment Successful',
+        text: 'Your payment of ₹2,500 was successful.',
+      })
+    );
+    expect(payment.category).toBe('payment');
+    expect(payment.signalId).toBe('PAYMENT_ALERT');
+
+    const fraud = classifyIncomingNotification(
+      buildRaw({
+        packageName: 'com.hdfc.bank',
+        appName: 'HDFC Bank',
+        title: 'Security Alert',
+        text: 'Unauthorized transaction of ₹18,000 detected on your card.',
+      })
+    );
+    expect(fraud.category).toBe('emergency');
+    expect(fraud.signalId).toBe('DANGER');
+    expect(fraud.isEmergency).toBe(true);
+
+    const delivery = classifyIncomingNotification(
+      buildRaw({
+        packageName: 'in.amazon.mshop.android.shopping',
+        appName: 'Amazon',
+        title: 'Order Update',
+        text: 'Your order has been shipped.',
+      })
+    );
+    expect(delivery.category).toBe('delivery');
+    expect(delivery.signalId).toBe('DELIVERY_UPDATE');
+
+    const social = classifyIncomingNotification(
+      buildRaw({
+        packageName: 'com.instagram.android',
+        appName: 'Instagram',
+        title: 'alex',
+        text: 'liked your photo',
+      })
+    );
+    expect(social.category).toBe('social');
+    expect(social.signalId).toBe('SOCIAL_INTERACTION');
+
+    const appUpdate = classifyIncomingNotification(
+      buildRaw({
+        packageName: 'com.android.vending',
+        appName: 'Google Play Store',
+        title: 'Vibro',
+        text: 'Update available — version 2.1 ready to install',
+      })
+    );
+    expect(appUpdate.category).toBe('app_update');
+    expect(appUpdate.signalId).toBe('APP_UPDATE');
+
+    const multilingualDelivery = classifyIncomingNotification(
+      buildRaw({
+        packageName: 'com.dhl.exp.dhlmobile',
+        appName: 'DHL',
+        title: 'Envío',
+        text: 'Tu paquete está en camino',
+      })
+    );
+    expect(multilingualDelivery.category).toBe('delivery');
+    expect(multilingualDelivery.signalId).toBe('DELIVERY_UPDATE');
+  });
+
+  it('suppresses meaningless symbols, ongoing system bars, and aggressive promo noise without fake vibrations', async () => {
+    const playSpy = jest.fn(async () => true);
+    const saved: NotificationEventRecord[] = [];
+    const saveEvent = async (
+      entry: Omit<NotificationEventRecord, 'id' | 'receivedAt'> & { receivedAt?: string }
+    ) => {
+      const rec = { ...entry, id: `n-${saved.length + 1}`, receivedAt: new Date().toISOString() };
+      saved.push(rec);
+      return rec;
+    };
+
+    const promo = await processIncomingNotification(
+      {
+        notificationKey: '0|com.shop|1|promo|1000',
+        packageName: 'com.shop.app',
+        appName: 'Shop',
+        title: 'Mega Sale!',
+        text: 'FLAT 70% OFF!! Use coupon code WIN500 to claim your free prize!',
+        postTime: 1_000,
+        receivedAtMs: 1_000,
+      },
+      { playSignal: playSpy, saveEvent, announce: jest.fn(), speak: jest.fn() }
+    );
+    expect(promo.outcome).toBe('suppressed_noise');
+
+    const ongoing = await processIncomingNotification(
+      {
+        notificationKey: '0|android|2|usb|1000',
+        packageName: 'android',
+        appName: 'Android System',
+        title: 'Charging via USB',
+        text: 'Tap for more options',
+        isOngoing: true,
+        postTime: 2_000,
+        receivedAtMs: 2_000,
+      },
+      { playSignal: playSpy, saveEvent, announce: jest.fn(), speak: jest.fn() }
+    );
+    expect(ongoing.outcome).toBe('suppressed_noise');
+
+    const symbolsOnly = await processIncomingNotification(
+      {
+        notificationKey: '0|com.other|3|dot|1000',
+        packageName: 'com.other',
+        appName: 'Other',
+        title: '...',
+        text: '---',
+        postTime: 3_000,
+        receivedAtMs: 3_000,
+      },
+      { playSignal: playSpy, saveEvent, announce: jest.fn(), speak: jest.fn() }
+    );
+    expect(symbolsOnly.outcome).toBe('suppressed_noise');
+    expect(playSpy).not.toHaveBeenCalled();
+    expect(saved).toHaveLength(0);
+  });
+
+  it('parses and executes notification voice commands (latest, repeat, recent sequence, category filter, stop)', async () => {
+    const sampleEvents: NotificationEventRecord[] = [
+      {
+        id: 'ev-3',
+        notificationKey: 'k3',
+        packageName: 'com.google.android.apps.nbu.paisa.user',
+        appName: 'Google Pay',
+        title: 'Payment of ₹2,500 successful',
+        bodyPreview: 'Paid to Metro Transit',
+        category: 'payment',
+        signalId: 'PAYMENT_ALERT',
+        confidence: 0.93,
+        deliveryStatus: 'played',
+        accessibleSummary: 'Payment alert from Google Pay',
+        receivedAt: '2026-12-07T10:30:00.000Z',
+      },
+      {
+        id: 'ev-2',
+        notificationKey: 'k2',
+        packageName: 'com.whatsapp',
+        appName: 'WhatsApp',
+        title: 'Sam',
+        bodyPreview: 'Are you free at 5pm?',
+        category: 'message',
+        signalId: 'MESSAGE',
+        confidence: 0.9,
+        deliveryStatus: 'played',
+        accessibleSummary: 'Message from WhatsApp',
+        receivedAt: '2026-12-07T10:15:00.000Z',
+      },
+      {
+        id: 'ev-1',
+        notificationKey: 'k1',
+        packageName: 'in.amazon.mshop.android.shopping',
+        appName: 'Amazon',
+        title: 'Order shipped',
+        bodyPreview: 'Arriving tomorrow',
+        category: 'delivery',
+        signalId: 'DELIVERY_UPDATE',
+        confidence: 0.9,
+        deliveryStatus: 'played',
+        accessibleSummary: 'Delivery update from Amazon',
+        receivedAt: '2026-12-07T09:50:00.000Z',
+      },
+    ];
+
+    expect(parseNotificationVoiceIntent('Vibrate my latest notification').intent).toBe('play_latest');
+    expect(parseNotificationVoiceIntent('Repeat the last notification').intent).toBe('repeat_last');
+    expect(parseNotificationVoiceIntent('Play my recent notifications').intent).toBe('play_recent');
+    expect(parseNotificationVoiceIntent('Vibrate my latest message').intent).toBe('play_category');
+    expect(parseNotificationVoiceIntent('Stop vibration').intent).toBe('stop');
+
+    const playSignal = jest.fn(async () => true);
+    const playSequence = jest.fn(async (items) => items.length);
+    const stopHaptics = jest.fn();
+    const speak = jest.fn(async () => true);
+
+    const latestRes = await executeNotificationVoiceCommand(
+      'Vibrate my latest notification',
+      sampleEvents,
+      { playSignal, playSequence, stopHaptics, speak, announce: jest.fn() }
+    );
+    expect(latestRes.status).toBe('played');
+    expect(playSignal).toHaveBeenCalledWith('PAYMENT_ALERT', expect.any(Object));
+
+    playSignal.mockClear();
+    const messageRes = await executeNotificationVoiceCommand(
+      'Vibrate my latest message',
+      sampleEvents,
+      { playSignal, playSequence, stopHaptics, speak, announce: jest.fn() }
+    );
+    expect(messageRes.status).toBe('played');
+    expect(playSignal).toHaveBeenCalledWith('MESSAGE', expect.any(Object));
+
+    const recentRes = await executeNotificationVoiceCommand(
+      'Play my recent notifications',
+      sampleEvents,
+      { playSignal, playSequence, stopHaptics, speak, announce: jest.fn() }
+    );
+    expect(recentRes.status).toBe('played');
+    expect(recentRes.playedCount).toBe(3);
+    expect(playSequence).toHaveBeenCalledTimes(1);
+
+    const stopRes = await executeNotificationVoiceCommand(
+      'Stop',
+      sampleEvents,
+      { playSignal, playSequence, stopHaptics, speak, announce: jest.fn() }
+    );
+    expect(stopRes.status).toBe('stopped');
+    expect(stopHaptics).toHaveBeenCalledWith('stopped');
+
+    const emptyRes = await executeNotificationVoiceCommand(
+      'Vibrate my latest notification',
+      [],
+      { playSignal, playSequence, stopHaptics, speak, announce: jest.fn() }
+    );
+    expect(emptyRes.status).toBe('empty');
+    expect(speak).toHaveBeenCalledWith('No notifications yet.');
   });
 });

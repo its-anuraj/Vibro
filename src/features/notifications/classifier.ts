@@ -17,6 +17,7 @@ export interface NotificationClassification {
   confidence: number;
   isEmergency: boolean;
   requiresFallback: boolean;
+  isNoise?: boolean;
   reason: string;
   normalizedTitle: string;
   normalizedBody: string;
@@ -24,49 +25,340 @@ export interface NotificationClassification {
   navigation?: ParsedNavigationInstruction | null;
 }
 
+const CONFIDENCE_THRESHOLD = 0.6;
+
+const EMERGENCY_PACKAGES = new Set([
+  'com.android.cellbroadcastreceiver',
+  'com.google.android.cellbroadcastreceiver',
+  'com.google.android.apps.safetyhub',
+]);
+
 const NAVIGATION_PACKAGES = new Set([
   'com.google.android.apps.maps',
   'com.waze',
-  'net.osmand',
-  'net.osmand.plus',
-  'com.here.app.maps',
+  'com.ubercab',
+  'com.olacabs.customer',
+  'com.rapido.passenger',
+  'com.citymapper.app.release',
   'com.mapfactor.navigator',
+  'net.osmand',
+]);
+
+const CALL_PACKAGES = new Set([
+  'com.google.android.dialer',
+  'com.android.dialer',
+  'com.samsung.android.dialer',
+  'com.android.incallui',
+  'com.truecaller',
+]);
+
+const PAYMENT_PACKAGES = new Set([
+  'com.google.android.apps.nbu.paisa.user',
+  'com.phonepe.app',
+  'net.one97.paytm',
+  'in.org.npci.upiapp',
+  'com.dreamplug.androidapp',
+  'com.paypal.android.p2pmobile',
+  'com.venmo',
+  'com.squareup.cash',
+  'com.chase.sig.android',
+  'com.sbi.lotusintouch',
+  'com.snapwork.hdfc',
+  'com.csam.icici.bank.imobile',
+  'com.axis.mobile',
+  'com.revolut.revolut',
+]);
+
+const DELIVERY_PACKAGES = new Set([
+  'in.amazon.mshop.android.shopping',
+  'com.amazon.mshop.android.shopping',
+  'com.flipkart.android',
+  'com.myntra.android',
+  'in.swiggy.android',
+  'com.application.zomato',
+  'com.ubercab.eats',
+  'com.dd.doordash',
+  'com.instacart.client',
+  'com.fedex.ida.android',
+  'com.ups.mobile.android',
+  'com.dhl.exp.dhlmobile',
+  'com.bluedart.android',
+  'com.zeptoconsumerapp',
+  'com.grofers.customerapp',
 ]);
 
 const MESSAGING_PACKAGES = new Set([
   'com.whatsapp',
   'com.whatsapp.w4b',
-  'com.google.android.apps.messaging',
-  'com.android.mms',
-  'com.samsung.android.messaging',
   'org.telegram.messenger',
   'org.thoughtcrime.securesms',
+  'com.google.android.apps.messaging',
+  'com.android.mms',
+  'com.facebook.orca',
+  'com.samsung.android.messaging',
   'com.Slack',
   'com.discord',
-  'com.facebook.orca',
+  'com.microsoft.teams',
+  'jp.naver.line.android',
+  'com.viber.voip',
+  'com.google.android.gm',
 ]);
 
-const DIALER_PACKAGES = new Set([
-  'com.google.android.dialer',
-  'com.android.dialer',
-  'com.samsung.android.dialer',
-  'com.android.server.telecom',
+const SOCIAL_PACKAGES = new Set([
+  'com.instagram.android',
+  'com.facebook.katana',
+  'com.twitter.android',
+  'com.zhiliaoapp.musically',
+  'com.ss.android.ugc.trill',
+  'com.linkedin.android',
+  'com.reddit.frontpage',
+  'com.snapchat.android',
+  'com.google.android.youtube',
+  'com.instagram.barcelona',
 ]);
 
-const CALENDAR_PACKAGES = new Set([
+const CALENDAR_REMINDER_PACKAGES = new Set([
   'com.google.android.calendar',
   'com.samsung.android.calendar',
   'com.android.calendar',
   'com.google.android.deskclock',
+  'com.android.deskclock',
+  'com.todoist',
+  'com.ticktick.task',
+  'com.microsoft.todos',
+  'com.google.android.keep',
+]);
+
+const UPDATE_PACKAGES = new Set([
+  'com.android.vending',
+  'com.google.android.packageinstaller',
+  'com.sec.android.app.samsungapps',
+  'com.wssyncmldm',
+  'com.google.android.gms',
 ]);
 
 export function normalizeNotificationText(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim();
 }
 
+function buildAccessibleSummary(
+  label: string,
+  appName: string,
+  title: string,
+  body: string
+): string {
+  const headline = title && title.toLowerCase() !== appName.toLowerCase() ? `${title}: ` : '';
+  const detail = body || title || 'New alert received';
+  return `${label} from ${appName}. ${headline}${detail}`.trim();
+}
+
+function isOngoingOrEmptyNoise(
+  raw: ValidatedRawNotification,
+  androidCat: string,
+  normalizedTitle: string,
+  normalizedBody: string,
+  combined: string
+): boolean {
+  const alnumCount = combined.replace(/[^\p{L}\p{N}]/gu, '').length;
+  if (alnumCount < 2 && androidCat !== 'call' && androidCat !== 'alarm') {
+    return true;
+  }
+
+  const protectedCat =
+    androidCat === 'call' ||
+    androidCat === 'alarm' ||
+    androidCat === 'navigation' ||
+    androidCat === 'err';
+  if (raw.isOngoing && !protectedCat) {
+    return true;
+  }
+
+  if (protectedCat) return false;
+
+  // Background transfer / silent USB / battery daemon telemetry that offers no user action
+  if (
+    /\b(charging via usb|usb file transfer|usb debugging connected|displaying over other apps|running in background|tap for more options|tap to view battery usage)\b/i.test(
+      combined
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    androidCat === 'progress' ||
+    (/\b(downloading|uploading|syncing|backing up)\b/i.test(combined) &&
+      /\b\d{1,3}%\b/.test(combined) &&
+      !/\b(complete|completed|finished|ready to install|failed|error)\b/i.test(combined))
+  ) {
+    return true;
+  }
+
+  // Meaningful check: single punctuation noise even with title
+  if (!normalizedTitle && !normalizedBody) {
+    return true;
+  }
+
+  return false;
+}
+
+function isAggressivePromoNoise(combined: string): boolean {
+  const hasExplicitPromo =
+    /\b(flat|up\s+to|extra)\s+\d{1,2}%\s*off\b/i.test(combined) ||
+    /\b(claim|win|won)\s+(your\s+)?(free|prize|bonus|jackpot|voucher|cashback)\b/i.test(combined) ||
+    /\b(flash\s+sale|mega\s+sale|lowest\s+prices?|hurry,?\s+limited\s+time|use\s+coupon\s+code|buy\s+\d+\s+get\s+\d+|subscribe\s+now)\b/i.test(
+      combined
+    );
+
+  if (!hasExplicitPromo) return false;
+
+  // Never suppress if genuine transaction, OTP, emergency, or confirmed order delivery is present
+  const hasProtectedIntent =
+    /\b(otp|verification\s*code|2fa|debited|credited|payment\s+(?:of|successful|failed|received)|transaction|shipped|out\s+for\s+delivery|delivered|unauthorized|fraud|emergency|missed\s+call|incoming\s+call)\b/i.test(
+      combined
+    );
+
+  return !hasProtectedIntent;
+}
+
+function isSecurityOrFraudAlert(combined: string): boolean {
+  return /\b(unauthorized\s+(?:transaction|login|access|charge)|suspicious\s+(?:activity|login|transaction)|fraud\s+alert|account\s+(?:compromised|suspended|blocked|locked)|unrecognized\s+(?:sign[- ]?in|device)|security\s+breach)\b/i.test(
+    combined
+  );
+}
+
+function isCriticalEmergency(combined: string, pkg: string, androidCat: string): boolean {
+  if (EMERGENCY_PACKAGES.has(pkg)) return true;
+  if (androidCat === 'alarm') return true;
+  if (isSecurityOrFraudAlert(combined)) return true;
+
+  return /\b(emergency|amber\s+alert|evacuate|shelter\s+in\s+place|earthquake|tornado|hurricane|flood\s+warning|fire\s+alarm|critical\s+alert|sos|medical\s+alert|urgent\s+security|alerta\s+de\s+emergencia|आपातकाल)\b/i.test(
+    combined
+  );
+}
+
+function isOtpVerification(combined: string, hasCurrencyAmount: boolean): boolean {
+  const hasOtpIntent =
+    /\b(otp|one[- ]time\s*(?:password|passcode|code|pin)|verification\s*code|security\s*code|2fa|two[- ]factor|auth(?:entication)?\s*code|login\s*code|confirm(?:ation)?\s*code|passcode|código\s*de\s*verificación|ओटीपी|सत्यापन\s*कोड)\b/i.test(
+      combined
+    );
+
+  if (!hasOtpIntent) return false;
+
+  // Guard against currency values masquerading as codes unless explicit OTP wording is also matched
+  if (hasCurrencyAmount && !/\b(otp|verification\s*code|2fa|passcode)\b/i.test(combined)) {
+    return false;
+  }
+
+  return /\b(?:\d{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})\b/i.test(combined) || /\botp\b/i.test(combined);
+}
+
+function isMissedCall(combined: string, androidCat: string): boolean {
+  if (androidCat === 'missed_call') return true;
+  return /\b(missed\s+(?:video\s+|voice\s+|audio\s+)?call|missed\s+\d+\s+calls?|llamada\s+perdida|appel\s+manqué|मिस्ड\s+कॉल|new\s+voicemail)\b/i.test(
+    combined
+  );
+}
+
+function isIncomingCall(combined: string, pkg: string, androidCat: string): boolean {
+  if (isMissedCall(combined, androidCat)) return false;
+  if (/\b(call\s+ended|declined\s+call)\b/i.test(combined)) return false;
+
+  if (androidCat === 'call') return true;
+  if (CALL_PACKAGES.has(pkg) && /\b(incoming|calling|ringing|video\s+call|voice\s+call)\b/i.test(combined)) {
+    return true;
+  }
+  return /\b(incoming\s+(?:video\s+|voice\s+|audio\s+)?call|is\s+calling(?:\s+you)?|incoming\s+call)\b/i.test(
+    combined
+  );
+}
+
+function isPaymentOrBanking(
+  combined: string,
+  pkg: string,
+  hasCurrencyAmount: boolean
+): boolean {
+  const fromPaymentApp =
+    PAYMENT_PACKAGES.has(pkg) ||
+    /\b(gpay|google\s*pay|phonepe|paytm|upi|hdfc|icici|sbi|axis|paypal|venmo|chase|bank)\b/i.test(
+      combined
+    );
+
+  const hasTransactionIntent =
+    /\b(payment|paid|debited|credited|received|transferred|transaction|upi|imps|neft|rtgs|wallet|card\s+ending|a\/c|account\s+(?:credited|debited)|auto[- ]?pay|invoice|refund|payout|salary|withdraw(?:n|al)|payment\s+failed|declined|pago|pagado|भुगतान|डेबिट|क्रेडिट)\b/i.test(
+      combined
+    );
+
+  if (hasTransactionIntent && (hasCurrencyAmount || fromPaymentApp || /\b(successful|failed|declined|confirmed|processed)\b/i.test(combined))) {
+    return true;
+  }
+
+  return fromPaymentApp && hasCurrencyAmount;
+}
+
+function isDeliveryOrOrderUpdate(combined: string, pkg: string): boolean {
+  const fromDeliveryPkg =
+    DELIVERY_PACKAGES.has(pkg) ||
+    /\b(fedex|ups|dhl|bluedart|swiggy|zomato|doordash|instacart|amazon|flipkart|courier|delivery\s+partner)\b/i.test(
+      combined
+    );
+
+  const hasOrderState =
+    /\b(order\s+(?:has\s+been\s+|is\s+)?(?:confirmed|packed|shipped|dispatched|delivered|ready|delayed)|out\s+for\s+delivery|shipped|dispatched|package\s+(?:arrived|delivered|delayed|at\s+door)|parcel|tracking|delivery\s+(?:partner|executive|driver|arriving|today)|arriving\s+(?:today|soon|in\s+\d+)|en\s+camino|envío|entregado|डिलीवरी|ऑर्डर)\b/i.test(
+      combined
+    );
+
+  return hasOrderState || (fromDeliveryPkg && /\b(order|package|parcel|delivery|rider|driver|eta)\b/i.test(combined));
+}
+
+function isReminderOrCalendar(combined: string, pkg: string, androidCat: string): boolean {
+  if (androidCat === 'event' || androidCat === 'reminder') return true;
+  if (CALENDAR_REMINDER_PACKAGES.has(pkg)) return true;
+
+  return /\b(reminder|calendar|meeting|appointment|starts\s+in|due\s+(?:today|tomorrow|in)|event\s+starting|timer|scheduled\s+for|medication|pill|recordatorio|cita|रिमाइंडर)\b/i.test(
+    combined
+  );
+}
+
+function isImportantPersonalMessage(combined: string): boolean {
+  return /\b(urgent|asap|emergency|immediately|call\s+me\s+(?:now|back|asap)|important|please\s+reply|help\s+me|waiting\s+for\s+you)\b/i.test(
+    combined
+  );
+}
+
+function isPersonalMessage(combined: string, pkg: string, androidCat: string): boolean {
+  if (androidCat === 'msg' || androidCat === 'email') return true;
+  if (MESSAGING_PACKAGES.has(pkg)) return true;
+  return /\b(sent\s+you\s+a\s+message|replied\s+to\s+you|new\s+message|direct\s+message|\bdm\b|messaged\s+you)\b/i.test(
+    combined
+  );
+}
+
+function isSocialActivity(combined: string, pkg: string, androidCat: string): boolean {
+  if (/\b(sent\s+you\s+a\s+message|direct\s+message)\b/i.test(combined)) return false;
+  if (androidCat === 'social') return true;
+  if (SOCIAL_PACKAGES.has(pkg)) {
+    return /\b(liked|commented|mentioned|tagged|followed|started\s+following|reacted|subscribed|uploaded|reposted|retweeted|connection|view(?:ed)?\s+your)\b/i.test(
+      combined
+    ) || combined.length >= 6;
+  }
+  return /\b(liked\s+your|commented\s+on|started\s+following|mentioned\s+you|tagged\s+you|new\s+follower)\b/i.test(
+    combined
+  );
+}
+
+function isAppOrSoftwareUpdate(combined: string, pkg: string): boolean {
+  if (UPDATE_PACKAGES.has(pkg) && /\b(updat|install|version|ready|available|patch)\b/i.test(combined)) {
+    return true;
+  }
+  return /\b(update\s+(?:available|installed|ready|completed)|updated\s+to\s+v?\d|new\s+version\s+available|\d+\s+apps?\s+updated|restart\s+to\s+finish\s+updating|firmware\s+update|software\s+update)\b/i.test(
+    combined
+  );
+}
+
 /**
- * Deterministic on-device classifier converting validated Android notifications into
- * safe HapticLang categories and standardized signals without sending private text to any remote AI.
+ * Deterministic, context-aware on-device notification intent & meaning classifier.
+ * Never calls remote cloud AI on private notification content and avoids false vibrations
+ * on meaningless noise or ambiguous navigation negations.
  */
 export function classifyIncomingNotification(
   raw: ValidatedRawNotification
@@ -79,175 +371,300 @@ export function classifyIncomingNotification(
   const pkg = raw.packageName.toLowerCase();
   const androidCat = (raw.category ?? '').toLowerCase();
 
-  // 1. Critical Emergency Alerts (Cell Broadcasts, severe weather, emergency triggers)
+  // 1. Suppress ongoing silent telemetry, blank group shells, and corrupt/empty symbols
+  if (isOngoingOrEmptyNoise(raw, androidCat, normalizedTitle, normalizedBody, combined)) {
+    return {
+      category: 'general',
+      signalId: null,
+      priority: PLAYBACK_PRIORITY.GENERAL,
+      confidence: 0.2,
+      isEmergency: false,
+      requiresFallback: false,
+      isNoise: true,
+      reason: 'Ongoing or empty background notification skipped without vibrating.',
+      normalizedTitle,
+      normalizedBody,
+      accessibleSummary: buildAccessibleSummary('Skipped noise', raw.appName, normalizedTitle, normalizedBody),
+    };
+  }
+
+  const hasCurrencyAmount =
+    /(?:[₹$€£¥]|rs\.?|inr|usd|eur|gbp)\s*[\d,]+/i.test(`${normalizedTitle} ${normalizedBody}`);
+
+  // 2. Critical Emergencies & Security Fraud Alerts
+  if (isCriticalEmergency(combined, pkg, androidCat)) {
+    const securityFraud = isSecurityOrFraudAlert(combined);
+    return {
+      category: 'emergency',
+      signalId: securityFraud ? 'DANGER' : 'EMERGENCY',
+      priority: PLAYBACK_PRIORITY.EMERGENCY,
+      confidence: 0.98,
+      isEmergency: true,
+      requiresFallback: false,
+      reason: securityFraud
+        ? 'Critical security or unauthorized activity alert.'
+        : 'Matched critical safety, cell broadcast, or emergency trigger.',
+      normalizedTitle,
+      normalizedBody,
+      accessibleSummary: buildAccessibleSummary(
+        securityFraud ? 'Security alert' : 'Emergency alert',
+        raw.appName,
+        normalizedTitle,
+        normalizedBody
+      ),
+    };
+  }
+
+  // 3. System / Hardware Warnings (low battery, overheating, system error category)
   if (
-    pkg.includes('cellbroadcast') ||
-    androidCat === 'alarm' ||
-    /\b(emergency alert|amber alert|extreme threat|severe weather warning|earthquake|evacuate|critical alert|fire alarm|sos)\b/.test(
+    androidCat === 'err' ||
+    /\b(low\s+battery|battery\s+(?:low|critical)|overheating|storage\s+almost\s+full|system\s+error)\b/i.test(
       combined
     )
   ) {
     return {
-      category: 'emergency',
-      signalId: 'EMERGENCY',
-      priority: PLAYBACK_PRIORITY.EMERGENCY,
-      confidence: 0.96,
-      isEmergency: true,
+      category: 'app_alert',
+      signalId: 'DANGER',
+      priority: PLAYBACK_PRIORITY.URGENT_NAVIGATION,
+      confidence: 0.88,
+      isEmergency: false,
       requiresFallback: false,
-      reason: 'Matched critical safety or emergency alert indicator.',
+      reason: 'System or device condition warning.',
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: `Emergency alert from ${raw.appName}: ${normalizedTitle || normalizedBody}`.trim(),
+      accessibleSummary: buildAccessibleSummary('Warning alert', raw.appName, normalizedTitle, normalizedBody),
     };
   }
 
-  // 2. Incoming Calls vs Missed Calls
-  const isMissedCall = /\b(missed call|voicemail|missed video call)\b/.test(combined);
-  if (
-    !isMissedCall &&
-    (androidCat === 'call' ||
-      DIALER_PACKAGES.has(pkg) ||
-      /\b(incoming call|incoming voice call|incoming video call|is calling)\b/.test(combined))
-  ) {
+  // 4. Missed Calls vs Active Incoming Calls (checked before general message keywords)
+  if (isMissedCall(combined, androidCat)) {
     return {
-      category: 'incoming_call',
-      signalId: 'CALL',
+      category: 'missed_call',
+      signalId: 'MISSED_CALL',
       priority: PLAYBACK_PRIORITY.NAVIGATION_CALL,
       confidence: 0.95,
       isEmergency: false,
       requiresFallback: false,
-      reason: 'Matched active incoming phone or voice call.',
+      reason: 'Recognized missed call or voicemail notification.',
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: `Incoming call from ${normalizedTitle || raw.appName}.`,
+      accessibleSummary: buildAccessibleSummary('Missed call', raw.appName, normalizedTitle, normalizedBody),
     };
   }
 
-  // 3. Navigation Updates (Phase 3 deterministic direction, distance, negation & safety parser)
-  const navParsed = parseNavigationInstruction(`${normalizedTitle} ${normalizedBody}`.trim());
+  if (isIncomingCall(combined, pkg, androidCat)) {
+    return {
+      category: 'incoming_call',
+      signalId: 'CALL',
+      priority: PLAYBACK_PRIORITY.NAVIGATION_CALL,
+      confidence: 0.96,
+      isEmergency: false,
+      requiresFallback: false,
+      reason: 'Recognized active incoming call.',
+      normalizedTitle,
+      normalizedBody,
+      accessibleSummary: buildAccessibleSummary('Incoming call', raw.appName, normalizedTitle, normalizedBody),
+    };
+  }
+
+  // 5. OTP / Two-Factor Verification Codes (evaluated before general bank SMS so codes don't blur with promos)
+  if (isOtpVerification(combined, hasCurrencyAmount)) {
+    return {
+      category: 'otp',
+      signalId: 'OTP_CODE',
+      priority: PLAYBACK_PRIORITY.URGENT_NAVIGATION,
+      confidence: 0.96,
+      isEmergency: false,
+      requiresFallback: false,
+      reason: 'Extracted one-time verification code intent.',
+      normalizedTitle,
+      normalizedBody,
+      accessibleSummary: buildAccessibleSummary('Verification code', raw.appName, normalizedTitle, normalizedBody),
+    };
+  }
+
+  // 6. Banking & Payment Confirmations / Debits / Credits
+  if (isPaymentOrBanking(combined, pkg, hasCurrencyAmount)) {
+    return {
+      category: 'payment',
+      signalId: 'PAYMENT_ALERT',
+      priority: PLAYBACK_PRIORITY.NAVIGATION_CALL,
+      confidence: 0.93,
+      isEmergency: false,
+      requiresFallback: false,
+      reason: 'Understood banking or payment transaction alert.',
+      normalizedTitle,
+      normalizedBody,
+      accessibleSummary: buildAccessibleSummary('Payment alert', raw.appName, normalizedTitle, normalizedBody),
+    };
+  }
+
+  // 7. Aggressive Promotional / Coupon Clickbait Guard (after checking OTP, Payments & Calls)
+  if (isAggressivePromoNoise(combined)) {
+    return {
+      category: 'general',
+      signalId: null,
+      priority: PLAYBACK_PRIORITY.GENERAL,
+      confidence: 0.3,
+      isEmergency: false,
+      requiresFallback: false,
+      isNoise: true,
+      reason: 'Promotional marketing banner suppressed without vibration.',
+      normalizedTitle,
+      normalizedBody,
+      accessibleSummary: buildAccessibleSummary('Promotional alert', raw.appName, normalizedTitle, normalizedBody),
+    };
+  }
+
+  // 8. Strict Turn-by-Turn Navigation Routing
+  const rawCombinedForNav = `${normalizedTitle} ${normalizedBody}`.trim();
+  const navParsed = parseNavigationInstruction(rawCombinedForNav);
   const isNavSource =
     androidCat === 'navigation' ||
     NAVIGATION_PACKAGES.has(pkg) ||
     pkg.includes('maps') ||
-    (navParsed.isNavigationCue && (navParsed.action !== null || navParsed.negated || navParsed.ambiguous));
+    pkg.includes('waze');
 
-  if (isNavSource) {
+  if (isNavSource || (navParsed.isNavigationCue && !isDeliveryOrOrderUpdate(combined, pkg))) {
     if (navParsed.requiresFallback || !navParsed.action) {
       return {
         category: 'navigation',
         signalId: null,
         priority: PLAYBACK_PRIORITY.URGENT_NAVIGATION,
-        confidence: navParsed.confidence,
+        confidence: 0.52,
         isEmergency: false,
         requiresFallback: true,
         reason: navParsed.reason,
         normalizedTitle,
         normalizedBody,
-        accessibleSummary: `${raw.appName} navigation alert: ${normalizedTitle} ${normalizedBody}`.trim(),
         navigation: navParsed,
+        accessibleSummary: `Navigation warning from ${raw.appName}: ${navParsed.reason}`,
       };
     }
 
     const navPriority =
-      navParsed.action === 'NAV_CANCELLED'
-        ? PLAYBACK_PRIORITY.MESSAGE_REMINDER
-        : navParsed.timingBand === 'immediate' || navParsed.action === 'STOP'
-          ? PLAYBACK_PRIORITY.URGENT_NAVIGATION
-          : PLAYBACK_PRIORITY.NAVIGATION_CALL;
+      navParsed.timingBand === 'immediate' || navParsed.action === 'STOP'
+        ? PLAYBACK_PRIORITY.URGENT_NAVIGATION
+        : PLAYBACK_PRIORITY.NAVIGATION_CALL;
 
     return {
       category: 'navigation',
       signalId: navParsed.action,
       priority: navPriority,
-      confidence: navParsed.confidence,
+      confidence: 0.94,
       isEmergency: false,
       requiresFallback: false,
       reason: navParsed.reason,
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: `${raw.appName}: ${navParsed.normalizedText}`.trim(),
       navigation: navParsed,
+      accessibleSummary: buildAccessibleSummary('Navigation update', raw.appName, normalizedTitle, normalizedBody),
     };
   }
 
-  // 4. Reminders & Calendar Events
-  if (
-    androidCat === 'reminder' ||
-    androidCat === 'event' ||
-    CALENDAR_PACKAGES.has(pkg) ||
-    /\b(reminder|calendar|meeting starts|appointment|due today|timer|alarm snoozed)\b/.test(combined)
-  ) {
+  // 9. Delivery, Order & Shipping Updates
+  if (isDeliveryOrOrderUpdate(combined, pkg)) {
+    return {
+      category: 'delivery',
+      signalId: 'DELIVERY_UPDATE',
+      priority: PLAYBACK_PRIORITY.MESSAGE_REMINDER,
+      confidence: 0.9,
+      isEmergency: false,
+      requiresFallback: false,
+      reason: 'Recognized order tracking or delivery fulfillment update.',
+      normalizedTitle,
+      normalizedBody,
+      accessibleSummary: buildAccessibleSummary('Delivery update', raw.appName, normalizedTitle, normalizedBody),
+    };
+  }
+
+  // 10. Calendar Events & Reminders
+  if (isReminderOrCalendar(combined, pkg, androidCat)) {
     return {
       category: 'reminder',
       signalId: 'REMINDER',
       priority: PLAYBACK_PRIORITY.MESSAGE_REMINDER,
-      confidence: 0.88,
+      confidence: 0.91,
       isEmergency: false,
       requiresFallback: false,
-      reason: 'Matched reminder, calendar event, or timer notification.',
+      reason: 'Recognized calendar event or scheduled reminder.',
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: `Reminder from ${raw.appName}: ${normalizedTitle || normalizedBody}`.trim(),
+      accessibleSummary: buildAccessibleSummary('Reminder', raw.appName, normalizedTitle, normalizedBody),
     };
   }
 
-  // 5. Important Messages (Missed call, OTP/verification, urgent priority keywords)
-  if (
-    isMissedCall ||
-    /\b(urgent|asap|right away|immediately|otp|one[- ]time password|verification code|security code|fraud alert|hospital)\b/.test(
-      combined
-    )
-  ) {
+  // 11. Personal Messages (Urgent Direct vs Routine Chat)
+  if (isPersonalMessage(combined, pkg, androidCat)) {
+    const isUrgent = isImportantPersonalMessage(combined);
     return {
-      category: 'important_message',
-      signalId: 'IMPORTANT_MESSAGE',
-      priority: PLAYBACK_PRIORITY.MESSAGE_REMINDER,
-      confidence: 0.87,
+      category: isUrgent ? 'important_message' : 'message',
+      signalId: isUrgent ? 'IMPORTANT_MESSAGE' : 'MESSAGE',
+      priority: isUrgent ? PLAYBACK_PRIORITY.NAVIGATION_CALL : PLAYBACK_PRIORITY.MESSAGE_REMINDER,
+      confidence: isUrgent ? 0.92 : 0.89,
       isEmergency: false,
       requiresFallback: false,
-      reason: 'Matched high-priority message or urgent keyword.',
+      reason: isUrgent ? 'Urgent personal message detected.' : 'Personal chat or SMS message detected.',
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: `Important message from ${raw.appName}: ${normalizedTitle || normalizedBody}`.trim(),
+      accessibleSummary: buildAccessibleSummary(
+        isUrgent ? 'Important message' : 'Message',
+        raw.appName,
+        normalizedTitle,
+        normalizedBody
+      ),
     };
   }
 
-  // 6. Standard Messages (SMS / WhatsApp / Chat)
-  if (
-    androidCat === 'msg' ||
-    androidCat === 'email' ||
-    MESSAGING_PACKAGES.has(pkg) ||
-    pkg.includes('messaging') ||
-    pkg.includes('sms') ||
-    pkg.includes('mail')
-  ) {
+  // 12. Social Media Interactions
+  if (isSocialActivity(combined, pkg, androidCat)) {
     return {
-      category: 'message',
-      signalId: 'MESSAGE',
-      priority: PLAYBACK_PRIORITY.MESSAGE_REMINDER,
-      confidence: 0.88,
+      category: 'social',
+      signalId: 'SOCIAL_INTERACTION',
+      priority: PLAYBACK_PRIORITY.GENERAL,
+      confidence: 0.85,
       isEmergency: false,
       requiresFallback: false,
-      reason: 'Matched messaging or email application.',
+      reason: 'Recognized social media interaction.',
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: `Message from ${normalizedTitle || raw.appName}: ${normalizedBody}`.trim(),
+      accessibleSummary: buildAccessibleSummary('Social alert', raw.appName, normalizedTitle, normalizedBody),
     };
   }
 
-  // 7. System / App Alerts vs General Notifications
-  if (androidCat === 'err' || androidCat === 'sys' || /\b(warning|failed|low battery|disconnected|alert)\b/.test(combined)) {
+  // 13. Application Updates
+  if (isAppOrSoftwareUpdate(combined, pkg)) {
     return {
-      category: 'app_alert',
-      signalId: 'DANGER',
-      priority: PLAYBACK_PRIORITY.MESSAGE_REMINDER,
-      confidence: 0.78,
+      category: 'app_update',
+      signalId: 'APP_UPDATE',
+      priority: PLAYBACK_PRIORITY.GENERAL,
+      confidence: 0.86,
       isEmergency: false,
       requiresFallback: false,
-      reason: 'Matched system or warning alert.',
+      reason: 'Recognized software or application update status.',
       normalizedTitle,
       normalizedBody,
-      accessibleSummary: `Alert from ${raw.appName}: ${normalizedTitle || normalizedBody}`.trim(),
+      accessibleSummary: buildAccessibleSummary('App update', raw.appName, normalizedTitle, normalizedBody),
+    };
+  }
+
+  // 14. General Meaningful Informational Updates vs Low-Confidence Safe Fallback
+  const wordTokens = combined.split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token));
+  const meaningfulScore =
+    wordTokens.length >= 2 && normalizedTitle.length >= 2 ? 0.72 : wordTokens.length === 1 && normalizedBody.length >= 3 ? 0.65 : 0.45;
+
+  if (meaningfulScore < CONFIDENCE_THRESHOLD) {
+    return {
+      category: 'general',
+      signalId: null,
+      priority: PLAYBACK_PRIORITY.GENERAL,
+      confidence: meaningfulScore,
+      isEmergency: false,
+      requiresFallback: true,
+      reason: 'Low confidence notification content — avoiding uncertain vibration.',
+      normalizedTitle,
+      normalizedBody,
+      accessibleSummary: buildAccessibleSummary('Notification', raw.appName, normalizedTitle, normalizedBody),
     };
   }
 
@@ -255,12 +672,12 @@ export function classifyIncomingNotification(
     category: 'general',
     signalId: 'GENERAL_NOTIFICATION',
     priority: PLAYBACK_PRIORITY.GENERAL,
-    confidence: 0.75,
+    confidence: meaningfulScore,
     isEmergency: false,
     requiresFallback: false,
-    reason: 'Classified as standard app notification.',
+    reason: 'General informational notification.',
     normalizedTitle,
     normalizedBody,
-    accessibleSummary: `Notification from ${raw.appName}: ${normalizedTitle || normalizedBody}`.trim(),
+    accessibleSummary: buildAccessibleSummary('Notification', raw.appName, normalizedTitle, normalizedBody),
   };
 }

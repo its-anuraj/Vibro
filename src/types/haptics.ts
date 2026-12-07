@@ -184,9 +184,15 @@ export const STANDARD_SIGNAL_IDS = [
   'DISTANCE_FAR',
   'CONFIRMATION',
   'CALL',
+  'MISSED_CALL',
+  'OTP_CODE',
+  'PAYMENT_ALERT',
+  'DELIVERY_UPDATE',
   'MESSAGE',
   'IMPORTANT_MESSAGE',
   'REMINDER',
+  'SOCIAL_INTERACTION',
+  'APP_UPDATE',
   'GENERAL_NOTIFICATION',
   'DANGER',
   'EMERGENCY',
@@ -228,4 +234,6 @@ export interface PlaybackRequestOptions {
   isEmergency?: boolean;
   bypassQuietHours?: boolean;
   interruptActive?: boolean;
+  queueIfBusy?: boolean;
+  onPlaybackOutcome?: (outcome: 'completed' | 'stopped' | 'error') => void;
 }

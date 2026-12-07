@@ -3,6 +3,9 @@ package expo.modules.hapticnotifications
 import android.content.Context
 import android.media.AudioAttributes
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -10,10 +13,16 @@ import android.os.VibratorManager
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 
+data class BackgroundClassificationResult(
+  val deliveryStatus: String,
+  val category: String,
+  val signalId: String?
+)
+
 /**
  * Coordinates live events between Android's NotificationListenerService and Expo's JS bridge,
- * deduplicates rapid re-posts, and provides deterministic non-directional background fallback
- * vibrations only when the React Native JS bridge is inactive.
+ * deduplicates rapid re-posts, and provides deterministic non-overlapping sequential background
+ * fallback vibrations when the React Native JS bridge is inactive.
  */
 object NotificationBridgeHub {
   @Volatile
@@ -27,6 +36,53 @@ object NotificationBridgeHub {
 
   private val recentFingerprints = ConcurrentHashMap<String, Long>()
   private const val DEDUP_WINDOW_MS = 12_000L
+  private const val BG_QUEUE_GAP_MS = 240L
+  private const val MAX_BG_QUEUE_MS = 10_000L
+
+  private val queueLock = Any()
+  private var queueBusyUntilUptimeMs: Long = 0L
+
+  private val bgQueueThread: HandlerThread by lazy {
+    HandlerThread("VibroBgHapticQueue").apply { start() }
+  }
+
+  private val bgQueueHandler: Handler by lazy {
+    Handler(bgQueueThread.looper)
+  }
+
+  private val EMERGENCY_REGEX = Regex(
+    """\b(emergency|amber\s+alert|evacuate|shelter\s+in\s+place|earthquake|tornado|hurricane|flood\s+warning|fire\s+alarm|critical\s+alert|sos|unauthorized\s+(?:transaction|login)|fraud\s+alert|suspicious\s+(?:activity|login)|security\s+breach)\b""",
+    RegexOption.IGNORE_CASE
+  )
+  private val OTP_REGEX = Regex(
+    """\b(otp|one[- ]time\s*(?:password|passcode|code|pin)|verification\s*code|security\s*code|2fa|two[- ]factor|passcode)\b""",
+    RegexOption.IGNORE_CASE
+  )
+  private val MISSED_CALL_REGEX = Regex(
+    """\b(missed\s+(?:video\s+|voice\s+|audio\s+)?call|missed\s+\d+\s+calls?|new\s+voicemail|llamada\s+perdida)\b""",
+    RegexOption.IGNORE_CASE
+  )
+  private val CURRENCY_REGEX = Regex("""(?:[₹$€£¥]|rs\.?|inr|usd|eur|gbp)\s*[\d,]+""", RegexOption.IGNORE_CASE)
+  private val PAYMENT_REGEX = Regex(
+    """\b(payment|paid|debited|credited|received|transferred|transaction|upi|imps|neft|refund|payout|declined|pago)\b""",
+    RegexOption.IGNORE_CASE
+  )
+  private val DELIVERY_REGEX = Regex(
+    """\b(order\s+(?:confirmed|packed|shipped|dispatched|delivered)|out\s+for\s+delivery|shipped|dispatched|package\s+(?:arrived|delivered)|parcel|tracking|delivery\s+partner)\b""",
+    RegexOption.IGNORE_CASE
+  )
+  private val PROMO_NOISE_REGEX = Regex(
+    """\b((?:flat|up\s+to|extra)\s+\d{1,2}%\s*off|(?:claim|win|won)\s+(?:your\s+)?(?:free|prize|bonus|voucher)|flash\s+sale|mega\s+sale|use\s+coupon\s+code)\b""",
+    RegexOption.IGNORE_CASE
+  )
+  private val SOCIAL_REGEX = Regex(
+    """\b(liked\s+your|commented\s+on|started\s+following|mentioned\s+you|tagged\s+you|new\s+follower|reacted)\b""",
+    RegexOption.IGNORE_CASE
+  )
+  private val UPDATE_REGEX = Regex(
+    """\b(update\s+(?:available|installed|ready|completed)|updated\s+to|new\s+version\s+available|firmware\s+update)\b""",
+    RegexOption.IGNORE_CASE
+  )
 
   fun registerModule(module: HapticNotificationsModule) {
     moduleRef = WeakReference(module)
@@ -84,7 +140,6 @@ object NotificationBridgeHub {
    * Suppresses identical repeated notifications within DEDUP_WINDOW_MS.
    */
   fun isDuplicateAndRecord(fingerprint: String, nowMs: Long = System.currentTimeMillis()): Boolean {
-    // Prune stale entries when map grows
     if (recentFingerprints.size > 120) {
       recentFingerprints.entries.removeIf { nowMs - it.value > DEDUP_WINDOW_MS * 2 }
     }
@@ -96,22 +151,172 @@ object NotificationBridgeHub {
     return false
   }
 
+  private fun classifyForBackground(
+    isEmergencyHint: Boolean,
+    category: String?,
+    packageName: String,
+    title: String,
+    body: String,
+    isOngoing: Boolean
+  ): Triple<String, String?, Pair<LongArray, IntArray>?> {
+    val combined = "$title $body".trim()
+    val pkgLower = packageName.lowercase()
+    val catLower = (category ?: "").lowercase()
+    val emergencyMatch = isEmergencyHint || catLower == "alarm" || EMERGENCY_REGEX.containsMatchIn(combined)
+
+    if (emergencyMatch) {
+      return Triple(
+        "emergency",
+        "EMERGENCY",
+        Pair(
+          longArrayOf(85, 60, 85, 60, 260, 240, 130, 75, 130, 75, 130),
+          intArrayOf(255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255)
+        )
+      )
+    }
+
+    val protectedCat = catLower == "call" || catLower == "navigation" || catLower == "err"
+    if (isOngoing && !protectedCat) {
+      return Triple("general", null, null)
+    }
+
+    val alnumCount = combined.count { it.isLetterOrDigit() }
+    if (alnumCount < 2 && catLower != "call") {
+      return Triple("general", null, null)
+    }
+
+    if (catLower == "missed_call" || MISSED_CALL_REGEX.containsMatchIn(combined)) {
+      return Triple(
+        "missed_call",
+        "MISSED_CALL",
+        Pair(longArrayOf(310, 120, 105, 190, 105), intArrayOf(210, 0, 175, 0, 175))
+      )
+    }
+
+    if (catLower == "call") {
+      return Triple(
+        "incoming_call",
+        "CALL",
+        Pair(longArrayOf(280, 90, 280, 260, 280, 90, 280), intArrayOf(230, 0, 230, 0, 230, 0, 230))
+      )
+    }
+
+    val hasCurrency = CURRENCY_REGEX.containsMatchIn(combined)
+    if (OTP_REGEX.containsMatchIn(combined) && (!hasCurrency || combined.contains("otp", ignoreCase = true))) {
+      return Triple(
+        "otp",
+        "OTP_CODE",
+        Pair(longArrayOf(85, 80, 85, 80, 85, 80, 85), intArrayOf(225, 0, 225, 0, 225, 0, 225))
+      )
+    }
+
+    if (PAYMENT_REGEX.containsMatchIn(combined) || (hasCurrency && pkgLower.contains("bank"))) {
+      return Triple(
+        "payment",
+        "PAYMENT_ALERT",
+        Pair(longArrayOf(115, 85, 175, 115, 295), intArrayOf(175, 0, 205, 0, 240))
+      )
+    }
+
+    if (PROMO_NOISE_REGEX.containsMatchIn(combined)) {
+      return Triple("general", null, null)
+    }
+
+    if (catLower == "err") {
+      return Triple(
+        "app_alert",
+        "DANGER",
+        Pair(longArrayOf(190, 95, 190, 95, 360), intArrayOf(235, 0, 235, 0, 250))
+      )
+    }
+
+    if (DELIVERY_REGEX.containsMatchIn(combined)) {
+      return Triple(
+        "delivery",
+        "DELIVERY_UPDATE",
+        Pair(longArrayOf(135, 95, 135, 245, 225), intArrayOf(195, 0, 195, 0, 215))
+      )
+    }
+
+    if (catLower == "reminder" || catLower == "event") {
+      return Triple(
+        "reminder",
+        "REMINDER",
+        Pair(longArrayOf(140, 130, 140, 130, 260), intArrayOf(170, 0, 170, 0, 205))
+      )
+    }
+
+    if (
+      catLower == "msg" ||
+      catLower == "email" ||
+      pkgLower.contains("whatsapp") ||
+      pkgLower.contains("messaging") ||
+      pkgLower.contains("telegram")
+    ) {
+      return Triple(
+        "message",
+        "MESSAGE",
+        Pair(longArrayOf(165, 115, 215), intArrayOf(185, 0, 200))
+      )
+    }
+
+    if (catLower == "social" || SOCIAL_REGEX.containsMatchIn(combined)) {
+      return Triple(
+        "social",
+        "SOCIAL_INTERACTION",
+        Pair(longArrayOf(75, 95, 115), intArrayOf(145, 0, 160))
+      )
+    }
+
+    if (UPDATE_REGEX.containsMatchIn(combined) || pkgLower == "com.android.vending") {
+      return Triple(
+        "app_update",
+        "APP_UPDATE",
+        Pair(longArrayOf(155, 145, 245), intArrayOf(175, 0, 200))
+      )
+    }
+
+    return Triple(
+      "general",
+      "GENERAL_NOTIFICATION",
+      Pair(longArrayOf(180, 110, 180), intArrayOf(185, 0, 185))
+    )
+  }
+
   /**
    * Deterministic non-directional tactile cues used strictly when the React Native JS bridge
-   * is not running in memory. Never guesses LEFT/RIGHT directions from uncertain navigation text.
+   * is not running in memory. Plays sequentially using an internal HandlerThread queue.
    */
   fun playBackgroundFallback(
     context: Context,
     config: NativeMonitorConfig,
     isEmergency: Boolean,
     category: String?,
-    packageName: String
-  ): String {
-    if (!config.vibrationEnabled || !config.backgroundHapticsEnabled) {
-      return "muted_settings"
+    packageName: String,
+    title: String = "",
+    body: String = "",
+    isOngoing: Boolean = false
+  ): BackgroundClassificationResult {
+    val (resolvedCategory, signalId, waveform) = classifyForBackground(
+      isEmergencyHint = isEmergency,
+      category = category,
+      packageName = packageName,
+      title = title,
+      body = body,
+      isOngoing = isOngoing
+    )
+
+    if (signalId == null || waveform == null) {
+      return BackgroundClassificationResult("suppressed_noise", resolvedCategory, null)
     }
-    if (NotificationPrefsStore.isQuietHoursBlocked(config, isEmergency)) {
-      return "muted_quiet_hours"
+
+    val isEffectiveEmergency = isEmergency || resolvedCategory == "emergency"
+
+    if (!config.vibrationEnabled || !config.backgroundHapticsEnabled) {
+      return BackgroundClassificationResult("muted_settings", resolvedCategory, signalId)
+    }
+    if (NotificationPrefsStore.isQuietHoursBlocked(config, isEffectiveEmergency)) {
+      return BackgroundClassificationResult("muted_quiet_hours", resolvedCategory, signalId)
     }
 
     val speedFactor = when (config.patternSpeed) {
@@ -120,30 +325,7 @@ object NotificationBridgeHub {
       else -> 1.0
     }
 
-    // Standard Signal timings matching TypeScript STANDARD_SIGNALS
-    val (timings, amps) = when {
-      isEmergency || category == "alarm" -> Pair(
-        longArrayOf(85, 60, 85, 60, 260, 240, 130, 75, 130, 75, 130),
-        intArrayOf(255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255)
-      )
-      category == "call" -> Pair(
-        longArrayOf(280, 90, 280, 260, 280, 90, 280),
-        intArrayOf(230, 0, 230, 0, 230, 0, 230)
-      )
-      category == "reminder" || category == "event" -> Pair(
-        longArrayOf(140, 130, 140, 130, 260),
-        intArrayOf(170, 0, 170, 0, 205)
-      )
-      category == "msg" || packageName.contains("whatsapp") || packageName.contains("messaging") -> Pair(
-        longArrayOf(165, 115, 215),
-        intArrayOf(185, 0, 200)
-      )
-      else -> Pair(
-        longArrayOf(180, 110, 180),
-        intArrayOf(185, 0, 185)
-      )
-    }
-
+    val (timings, amps) = waveform
     val scaledTimings = LongArray(timings.size) { i ->
       (timings[i] * speedFactor).toLong().coerceIn(40L, 2000L)
     }
@@ -151,14 +333,78 @@ object NotificationBridgeHub {
       if (amps[i] == 0) 0 else (amps[i] * config.vibrationStrength).toInt().coerceIn(35, 255)
     }
 
-    return if (triggerDirectVibrator(context, scaledTimings, scaledAmps)) {
-      "played_background"
+    val waveformDurationMs = scaledTimings.sum()
+    val scheduled = enqueueOrTriggerBackgroundVibration(
+      context = context.applicationContext,
+      timings = scaledTimings,
+      amplitudes = scaledAmps,
+      durationMs = waveformDurationMs,
+      isEmergency = isEffectiveEmergency
+    )
+
+    return if (scheduled) {
+      BackgroundClassificationResult("handled_in_background", resolvedCategory, signalId)
     } else {
-      "hardware_unavailable"
+      BackgroundClassificationResult("hardware_unavailable", resolvedCategory, signalId)
     }
   }
 
+  private fun enqueueOrTriggerBackgroundVibration(
+    context: Context,
+    timings: LongArray,
+    amplitudes: IntArray,
+    durationMs: Long,
+    isEmergency: Boolean
+  ): Boolean {
+    val vibrator = try {
+      getVibrator(context)
+    } catch (_: Exception) {
+      return false
+    }
+    if (!vibrator.hasVibrator()) return false
+
+    val now = SystemClock.uptimeMillis()
+    var delayMs = 0L
+
+    synchronized(queueLock) {
+      if (isEmergency) {
+        bgQueueHandler.removeCallbacksAndMessages(null)
+        try {
+          vibrator.cancel()
+        } catch (_: Exception) {
+          // Ignore
+        }
+        queueBusyUntilUptimeMs = now + durationMs + BG_QUEUE_GAP_MS
+        delayMs = 0L
+      } else if (queueBusyUntilUptimeMs > now) {
+        val pendingWait = queueBusyUntilUptimeMs - now
+        if (pendingWait > MAX_BG_QUEUE_MS) {
+          // Avoid unbounded queue lag if many low-priority bursts flood at once
+          return false
+        }
+        delayMs = pendingWait
+        queueBusyUntilUptimeMs += durationMs + BG_QUEUE_GAP_MS
+      } else {
+        queueBusyUntilUptimeMs = now + durationMs + BG_QUEUE_GAP_MS
+        delayMs = 0L
+      }
+    }
+
+    if (delayMs <= 0L) {
+      return triggerDirectVibrator(context, timings, amplitudes)
+    }
+
+    bgQueueHandler.postDelayed({
+      triggerDirectVibrator(context, timings, amplitudes)
+    }, delayMs)
+    return true
+  }
+
   fun cancelVibrator(context: Context) {
+    synchronized(queueLock) {
+      bgQueueHandler.removeCallbacksAndMessages(null)
+      queueBusyUntilUptimeMs = 0L
+    }
     try {
       val vibrator = getVibrator(context)
       if (vibrator.hasVibrator()) {

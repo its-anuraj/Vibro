@@ -71,8 +71,21 @@ class HapticNotificationListenerService : NotificationListenerService() {
         category == Notification.CATEGORY_ALARM ||
         containsEmergencyHint(title, effectiveBody)
 
+    val isNoiseSystemPackage =
+      (pkg == "com.android.systemui" || pkg == "android") &&
+        category != Notification.CATEGORY_ERROR &&
+        !isCellBroadcastOrEmergency &&
+        isOngoing
+
+    if (isNoiseSystemPackage) {
+      return
+    }
+
+    // When monitoredPackages is empty (default automatic mode), observe all meaningful notifications.
+    // When the user explicitly selects specific apps in Settings, enforce that allowlist while keeping emergency pass-through.
     val isPackageAllowed =
-      config.monitoredPackages.contains(pkg) ||
+      config.monitoredPackages.isEmpty() ||
+        config.monitoredPackages.contains(pkg) ||
         (config.emergencyPassThrough && isCellBroadcastOrEmergency)
 
     if (!isPackageAllowed) {
@@ -105,15 +118,23 @@ class HapticNotificationListenerService : NotificationListenerService() {
 
     val dispatchedToJs = NotificationBridgeHub.emitPostedIfListening(payload)
     if (!dispatchedToJs) {
-      val bgStatus = NotificationBridgeHub.playBackgroundFallback(
+      val bgResult = NotificationBridgeHub.playBackgroundFallback(
         context = applicationContext,
         config = config,
         isEmergency = isCellBroadcastOrEmergency,
         category = category,
-        packageName = pkg
+        packageName = pkg,
+        title = title,
+        body = effectiveBody,
+        isOngoing = isOngoing
       )
+      if (bgResult.deliveryStatus == "suppressed_noise") {
+        return
+      }
       payload["handledInBackground"] = true
-      payload["backgroundDeliveryStatus"] = bgStatus
+      payload["backgroundDeliveryStatus"] = bgResult.deliveryStatus
+      payload["backgroundCategory"] = bgResult.category
+      payload["backgroundSignalId"] = bgResult.signalId
       NotificationPrefsStore.enqueuePendingNotification(applicationContext, payload)
     }
   }

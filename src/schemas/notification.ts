@@ -41,9 +41,15 @@ export const NOTIFICATION_CATEGORIES = [
   'navigation',
   'emergency',
   'incoming_call',
+  'missed_call',
+  'otp',
+  'payment',
+  'delivery',
   'important_message',
   'message',
   'reminder',
+  'social',
+  'app_update',
   'app_alert',
   'general',
 ] as const;
@@ -56,6 +62,7 @@ export const NOTIFICATION_DELIVERY_STATUSES = [
   'muted_quiet_hours',
   'muted_settings',
   'fallback_uncertain',
+  'suppressed_noise',
   'deduplicated',
   'dismissed',
   'handled_in_background',
@@ -100,6 +107,8 @@ export const RawNotificationPayloadSchema = z.object({
   receivedAtMs: z.number().finite().optional().default(() => Date.now()),
   handledInBackground: z.boolean().optional().default(false),
   backgroundDeliveryStatus: z.string().max(80).optional(),
+  backgroundCategory: z.string().max(80).optional(),
+  backgroundSignalId: z.string().max(80).optional(),
 });
 
 export type ValidatedRawNotification = z.infer<typeof RawNotificationPayloadSchema>;

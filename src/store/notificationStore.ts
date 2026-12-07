@@ -21,6 +21,7 @@ interface NotificationMonitorState {
   loadInstalledApps: () => Promise<InstalledAppInfo[]>;
   toggleAppPackage: (packageName: string) => Promise<void>;
   selectRecommendedApps: () => Promise<void>;
+  clearMonitoredApps: () => Promise<void>;
   setMonitoringEnabled: (enabled: boolean) => Promise<void>;
   setBackgroundHapticsEnabled: (enabled: boolean) => Promise<void>;
   setEmergencyPassThrough: (enabled: boolean) => Promise<void>;
@@ -96,6 +97,11 @@ export const useNotificationStore = create<NotificationMonitorState>((set, get) 
       new Set([...get().status.monitoredPackages, ...recommendedPkgs])
     );
     const nextStatus = await setNativeNotificationConfig({ monitoredPackages: merged });
+    set({ status: nextStatus });
+  },
+
+  clearMonitoredApps: async () => {
+    const nextStatus = await setNativeNotificationConfig({ monitoredPackages: [] });
     set({ status: nextStatus });
   },
 

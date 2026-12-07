@@ -287,6 +287,9 @@ describe('Voice, Audio & Accessibility System (E2E & Unit)', () => {
     mockState.speechCalls.throwVoices = false;
     mockState.speechCalls.voices = ['en-US', 'en-GB'];
     mockState.speechCalls.lastOptions = null;
+    mockState.speechCalls.speak.mockImplementation(() => undefined);
+    mockState.nativeCalls.start.mockImplementation(() => undefined);
+    mockState.understandMock.mockReset();
 
     useSpeechStore.getState().resetSpeechState();
     useSpeechStore.getState().resetMicState();
@@ -880,7 +883,7 @@ describe('Voice, Audio & Accessibility System (E2E & Unit)', () => {
       expect(mockState.understandMock).not.toHaveBeenCalled();
 
       // Tap Stop & Translate -> stops mic and finalizes trailing text cleanly -> translates once
-      await fireEvent.press(home.getByLabelText('Stop and Translate'));
+      await fireEvent.press(home.getByLabelText('Stop & Translate'));
       expect(mockState.nativeCalls.stop).toHaveBeenCalled();
 
       await act(async () => {
@@ -901,6 +904,70 @@ describe('Voice, Audio & Accessibility System (E2E & Unit)', () => {
       expect(useTranslatorStore.getState().messageInput).toBe('Your cab is waiting on your left.');
       expect(useTranslatorStore.getState().generatedPattern?.playable).toBe(true);
       await waitFor(() => expect(mockState.router.push).toHaveBeenCalledWith('/translator/result'));
+
+      // 3. Tapping Stop & Translate mid-announcement (no speech) handles empty speech without translating
+      mockState.understandMock.mockClear();
+      mockState.router.push.mockClear();
+      mockState.nativeCalls.start.mockClear();
+      await fireEvent.press(home.getByLabelText('Voice dictation or navigation command'));
+      await waitFor(() => expect(useSpeechStore.getState().micStatus).toBe('preparing'));
+      await fireEvent.press(home.getByLabelText('Stop & Translate'));
+      expect(mockState.understandMock).not.toHaveBeenCalled();
+      expect(mockState.router.push).not.toHaveBeenCalled();
+      expect(home.getByText(/No speech was detected/i)).toBeTruthy();
+      await fireEvent.press(home.getByLabelText('Dismiss microphone notice'));
+
+      // 4. Uncertain spoken message routes to Create review without generating misleading vibration
+      mockState.understandMock.mockResolvedValueOnce({
+        originalMessage: 'How are you',
+        analysisSource: 'local_context',
+        categoryId: 'general',
+        categoryLabel: 'Needs Context',
+        eventId: 'unknown',
+        eventLabel: 'Needs Confirmation',
+        meaningSummary: 'Clarify what tactile meaning you want.',
+        userIntent: 'unknown',
+        eventStatus: 'unknown',
+        certainty: 'uncertain',
+        confidenceScore: 0.3,
+        confidenceTier: 'unknown',
+        statusBadgeText: 'Needs Confirmation',
+        calibratedConfidence: null,
+        requiresConfirmation: true,
+        clarificationPrompt: 'Select an event type before creating a pattern.',
+        candidateEvents: [],
+        configValues: { urgency: 'normal' },
+        detectedFields: [],
+        userEditedFields: [],
+        context: {
+          negated: false,
+          pastCompleted: false,
+          futureScheduled: false,
+          hypothetical: false,
+          timeReference: { raw: null, label: null },
+          secondaryEventHint: null,
+        },
+        mappedCodebookEvent: 'unknown',
+      });
+
+      await fireEvent.press(home.getByLabelText('Voice dictation or navigation command'));
+      await waitFor(() => expect(useSpeechStore.getState().micStatus).toBe('preparing'));
+      await act(async () => {
+        (mockState.speechCalls.lastOptions?.onDone as (() => void) | undefined)?.();
+      });
+      await waitFor(() => expect(useSpeechStore.getState().micStatus).toBe('listening'));
+      await act(async () => {
+        emitSpeechEvent('result', {
+          isFinal: false,
+          results: [{ transcript: 'How are you', confidence: 0.9 }],
+        });
+      });
+      await fireEvent.press(home.getByLabelText('Stop & Translate'));
+      await waitFor(() =>
+        expect(mockState.understandMock).toHaveBeenCalledWith('How are you', expect.any(Object))
+      );
+      expect(useTranslatorStore.getState().generatedPattern?.playable).toBeFalsy();
+      await waitFor(() => expect(mockState.router.push).toHaveBeenCalledWith('/translator'));
     });
 
     it('Home, Learn, LessonDetail, QuizSession, History, Result & Settings integrate audio & voice safely', async () => {
@@ -912,7 +979,7 @@ describe('Voice, Audio & Accessibility System (E2E & Unit)', () => {
         expect.any(Object)
       );
 
-      fireEvent.changeText(
+      await fireEvent.changeText(
         home.getByLabelText('Message to translate into a haptic pattern'),
         'Turn left ahead.'
       );

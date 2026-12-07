@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { AccessibilityInfo, Pressable, Switch, Text, View } from 'react-native';
+import {
+  AccessibilityInfo,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { AppHeader } from '@/components/ui/AppHeader';
@@ -32,6 +41,7 @@ import {
   speakAccessible,
   stopSpeech,
 } from '@/services/voice/speechService';
+import { useNotificationStore } from '@/store/notificationStore';
 import { usePlaybackStore } from '@/store/playbackStore';
 import { usePreferencesStore } from '@/store/preferencesStore';
 import { useSpeechStore } from '@/store/speechStore';
@@ -88,6 +98,21 @@ export function SettingsView({ showBack = true }: { showBack?: boolean }) {
   const [supportedLanguages, setSupportedLanguages] = useState<string[]>([]);
   const [micCheckMessage, setMicCheckMessage] = useState<string | null>(null);
   const [micPermanentlyDenied, setMicPermanentlyDenied] = useState(false);
+  const [appPickerOpen, setAppPickerOpen] = useState(false);
+
+  const notificationStatus = useNotificationStore((s) => s.status);
+  const installedApps = useNotificationStore((s) => s.installedApps);
+  const loadingApps = useNotificationStore((s) => s.loadingApps);
+  const refreshNotificationStatus = useNotificationStore((s) => s.refreshStatus);
+  const loadInstalledApps = useNotificationStore((s) => s.loadInstalledApps);
+  const toggleAppPackage = useNotificationStore((s) => s.toggleAppPackage);
+  const clearMonitoredApps = useNotificationStore((s) => s.clearMonitoredApps);
+  const setMonitoringEnabled = useNotificationStore((s) => s.setMonitoringEnabled);
+  const setBackgroundHapticsEnabled = useNotificationStore((s) => s.setBackgroundHapticsEnabled);
+  const setEmergencyPassThrough = useNotificationStore((s) => s.setEmergencyPassThrough);
+  const openAccessSettings = useNotificationStore((s) => s.openAccessSettings);
+  const openBatterySettings = useNotificationStore((s) => s.openBatterySettings);
+  const rebindService = useNotificationStore((s) => s.rebindService);
 
   const voiceAvailability = getVoiceRecognitionAvailability();
   const capabilityReport = buildInclusiveCapabilityReport({
@@ -98,6 +123,7 @@ export function SettingsView({ showBack = true }: { showBack?: boolean }) {
 
   useEffect(() => {
     let cancelled = false;
+    void refreshNotificationStatus();
     void getSupportedSpeechLanguages().then((langs) => {
       if (!cancelled) {
         setSupportedLanguages(langs);
@@ -106,7 +132,20 @@ export function SettingsView({ showBack = true }: { showBack?: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshNotificationStatus]);
+
+  const handleOpenAppPicker = async () => {
+    setAppPickerOpen(true);
+    await loadInstalledApps();
+  };
+
+  const automaticHapticEnabled =
+    notificationStatus.monitoringEnabled && notificationStatus.backgroundHapticsEnabled;
+
+  const handleToggleAutomaticNotifications = async (enabled: boolean) => {
+    await setMonitoringEnabled(enabled);
+    await setBackgroundHapticsEnabled(enabled);
+  };
 
   const handleRepeatOrTestSpeech = async () => {
     if (lastSpokenText) {
@@ -673,24 +712,220 @@ export function SettingsView({ showBack = true }: { showBack?: boolean }) {
           </View>
 
           {quietHoursEnabled ? (
-            <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-              <View className="flex-1 gap-minimal">
-                <Text className="font-label-bold text-label-md text-on-surface">
-                  Allow Emergency Alerts During Quiet Hours
-                </Text>
-                <Text className="font-body text-body-sm text-on-surface-variant">
-                  Critical safety alerts still vibrate even while Quiet Hours are on.
+            <>
+              <View className="flex-row gap-compact pt-sm border-t border-border">
+                <View className="flex-1 gap-minimal">
+                  <Text className="font-label text-label-sm text-on-surface-variant">
+                    Start Hour
+                  </Text>
+                  <View className="flex-row items-center gap-xs">
+                    <Pressable
+                      onPress={() =>
+                        updatePreferences({ quietHoursStartHour: (quietHoursStartHour + 23) % 24 })
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel="Decrease Quiet Hours start hour"
+                      className="w-10 h-10 rounded-input border border-border bg-surface items-center justify-center"
+                    >
+                      <Text className="font-label-bold text-label-md text-on-surface">-</Text>
+                    </Pressable>
+                    <Text
+                      className="font-label-bold text-label-md text-on-surface flex-1 text-center"
+                      style={{ fontVariant: ['tabular-nums'] }}
+                    >
+                      {String(quietHoursStartHour).padStart(2, '0')}:00
+                    </Text>
+                    <Pressable
+                      onPress={() =>
+                        updatePreferences({ quietHoursStartHour: (quietHoursStartHour + 1) % 24 })
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel="Increase Quiet Hours start hour"
+                      className="w-10 h-10 rounded-input border border-border bg-surface items-center justify-center"
+                    >
+                      <Text className="font-label-bold text-label-md text-on-surface">+</Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                <View className="flex-1 gap-minimal">
+                  <Text className="font-label text-label-sm text-on-surface-variant">
+                    End Hour
+                  </Text>
+                  <View className="flex-row items-center gap-xs">
+                    <Pressable
+                      onPress={() =>
+                        updatePreferences({ quietHoursEndHour: (quietHoursEndHour + 23) % 24 })
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel="Decrease Quiet Hours end hour"
+                      className="w-10 h-10 rounded-input border border-border bg-surface items-center justify-center"
+                    >
+                      <Text className="font-label-bold text-label-md text-on-surface">-</Text>
+                    </Pressable>
+                    <Text
+                      className="font-label-bold text-label-md text-on-surface flex-1 text-center"
+                      style={{ fontVariant: ['tabular-nums'] }}
+                    >
+                      {String(quietHoursEndHour).padStart(2, '0')}:00
+                    </Text>
+                    <Pressable
+                      onPress={() =>
+                        updatePreferences({ quietHoursEndHour: (quietHoursEndHour + 1) % 24 })
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel="Increase Quiet Hours end hour"
+                      className="w-10 h-10 rounded-input border border-border bg-surface items-center justify-center"
+                    >
+                      <Text className="font-label-bold text-label-md text-on-surface">+</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              </View>
+
+              <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
+                <View className="flex-1 gap-minimal">
+                  <Text className="font-label-bold text-label-md text-on-surface">
+                    Allow Emergency Alerts During Quiet Hours
+                  </Text>
+                  <Text className="font-body text-body-sm text-on-surface-variant">
+                    Critical safety alerts still vibrate even while Quiet Hours are on.
+                  </Text>
+                </View>
+                <Switch
+                  value={emergencyOverrideQuietHours}
+                  accessibilityLabel="Allow Emergency Alerts During Quiet Hours"
+                  onValueChange={(val) => updatePreferences({ emergencyOverrideQuietHours: val })}
+                  trackColor={{ false: Colors.border, true: Colors.sageGreen }}
+                  thumbColor={emergencyOverrideQuietHours ? Colors.primary : Colors.pureWhite}
+                />
+              </View>
+            </>
+          ) : null}
+        </View>
+
+        {/* Notification Access & Playback Preferences */}
+        <View className="bg-pure-white border border-border rounded-md p-standard gap-standard">
+          <SectionHeader title="Notification Alerts" />
+
+          <View className="gap-sm">
+            <View className="flex-row items-center justify-between gap-compact">
+              <Text className="font-label-bold text-label-md text-on-surface">
+                Notification Access
+              </Text>
+              <View
+                className={`px-compact py-0.5 rounded-full ${
+                  notificationStatus.permissionGranted ? 'bg-soft-mint' : 'bg-surface border border-border'
+                }`}
+              >
+                <Text
+                  className={`font-label text-label-sm ${
+                    notificationStatus.permissionGranted ? 'text-on-soft-mint' : 'text-on-surface-variant'
+                  }`}
+                >
+                  {Platform.OS === 'ios'
+                    ? 'iOS Restricted'
+                    : !notificationStatus.supported
+                      ? 'Android Device Only'
+                      : notificationStatus.permissionGranted
+                        ? notificationStatus.serviceConnected
+                          ? 'Active'
+                          : 'Enabled (Reconnect)'
+                        : 'Off'}
                 </Text>
               </View>
-              <Switch
-                value={emergencyOverrideQuietHours}
-                accessibilityLabel="Allow Emergency Alerts During Quiet Hours"
-                onValueChange={(val) => updatePreferences({ emergencyOverrideQuietHours: val })}
-                trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-                thumbColor={emergencyOverrideQuietHours ? Colors.primary : Colors.pureWhite}
-              />
             </View>
-          ) : null}
+            <Text className="font-body text-body-sm text-on-surface-variant">
+              Enable Vibro under Android Notification Access so allowed messages, OTPs, payments,
+              and calls vibrate automatically even when Vibro is closed.
+            </Text>
+
+            {Platform.OS !== 'ios' ? (
+              <View className="flex-row flex-wrap gap-sm">
+                <SecondaryButton
+                  label={
+                    notificationStatus.permissionGranted
+                      ? 'Manage Notification Access'
+                      : 'Enable Notification Access'
+                  }
+                  icon="notifications-active"
+                  compact
+                  onPress={() => void openAccessSettings()}
+                />
+                {notificationStatus.permissionGranted && !notificationStatus.serviceConnected ? (
+                  <SecondaryButton
+                    label="Reconnect Service"
+                    icon="refresh"
+                    compact
+                    onPress={() => void rebindService()}
+                  />
+                ) : null}
+                {notificationStatus.permissionGranted && !notificationStatus.batteryOptimizationIgnored ? (
+                  <SecondaryButton
+                    label="Battery Reliability"
+                    icon="battery-charging-full"
+                    compact
+                    onPress={() => void openBatterySettings()}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+
+          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
+            <View className="flex-1 gap-minimal">
+              <Text className="font-label-bold text-label-lg text-on-surface">
+                Automatic Haptic Notifications
+              </Text>
+              <Text className="font-body text-body-sm text-on-surface-variant">
+                Automatically convert incoming alerts to touch in foreground and background.
+              </Text>
+            </View>
+            <Switch
+              value={automaticHapticEnabled}
+              accessibilityLabel="Automatic Haptic Notifications"
+              onValueChange={(val) => void handleToggleAutomaticNotifications(val)}
+              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
+              thumbColor={automaticHapticEnabled ? Colors.primary : Colors.pureWhite}
+            />
+          </View>
+
+          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
+            <View className="flex-1 gap-minimal">
+              <Text className="font-label-bold text-label-md text-on-surface">
+                Emergency Alert Pass-Through
+              </Text>
+              <Text className="font-body text-body-sm text-on-surface-variant">
+                Always convert critical safety and security alerts even if apps are filtered.
+              </Text>
+            </View>
+            <Switch
+              value={notificationStatus.emergencyPassThrough}
+              accessibilityLabel="Emergency Alert Pass-Through"
+              onValueChange={(val) => void setEmergencyPassThrough(val)}
+              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
+              thumbColor={notificationStatus.emergencyPassThrough ? Colors.primary : Colors.pureWhite}
+            />
+          </View>
+
+          <Pressable
+            onPress={() => void handleOpenAppPicker()}
+            accessibilityRole="button"
+            accessibilityLabel="Choose monitored notification apps"
+            className="min-h-12 px-compact py-sm rounded-input border border-border bg-surface flex-row items-center justify-between gap-compact active:bg-pale-mint"
+          >
+            <View className="flex-1">
+              <Text className="font-label-bold text-label-md text-on-surface">
+                Monitored Apps
+              </Text>
+              <Text className="font-body text-body-sm text-on-surface-variant">
+                {notificationStatus.monitoredPackages.length === 0
+                  ? 'All meaningful apps (Automatic)'
+                  : `${notificationStatus.monitoredPackages.length} selected apps`}
+              </Text>
+            </View>
+            <MaterialIcons name="chevron-right" size={20} color={Colors.onSurfaceVariant} />
+          </Pressable>
         </View>
 
         <View className="bg-pure-white border border-border rounded-md p-standard gap-standard">
@@ -813,6 +1048,74 @@ export function SettingsView({ showBack = true }: { showBack?: boolean }) {
         screenReaderActive={screenReaderActive}
         onClose={() => setGuideOpen(false)}
       />
+
+      <Modal
+        visible={appPickerOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setAppPickerOpen(false)}
+      >
+        <View className="flex-1 bg-black/40 justify-end">
+          <View className="bg-pure-white rounded-t-lg p-standard gap-compact max-h-[75%]">
+            <View className="flex-row items-center justify-between gap-compact">
+              <Text className="font-headline text-headline-sm text-on-surface">
+                Monitored Apps
+              </Text>
+              <Pressable
+                onPress={() => setAppPickerOpen(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Close monitored apps picker"
+                className="min-h-10 px-compact py-minimal rounded-input border border-border justify-center"
+              >
+                <Text className="font-label-bold text-label-sm text-on-surface">Done</Text>
+              </Pressable>
+            </View>
+
+            <SecondaryButton
+              label="Monitor All Meaningful Apps (Default)"
+              icon="done-all"
+              compact
+              onPress={() => void clearMonitoredApps()}
+            />
+
+            <ScrollView className="max-h-80" contentContainerStyle={{ gap: 8 }}>
+              {loadingApps ? (
+                <Text className="font-body text-body-sm text-on-surface-variant py-4 text-center">
+                  Loading installed apps...
+                </Text>
+              ) : installedApps.length === 0 ? (
+                <Text className="font-body text-body-sm text-on-surface-variant py-4 text-center">
+                  Installed app list is available on Android devices with Notification Access enabled.
+                </Text>
+              ) : (
+                installedApps.map((app) => {
+                  const selected = notificationStatus.monitoredPackages.includes(app.packageName);
+                  return (
+                    <Pressable
+                      key={app.packageName}
+                      onPress={() => void toggleAppPackage(app.packageName)}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: selected }}
+                      className={`px-compact py-sm rounded-input border flex-row items-center justify-between ${
+                        selected ? 'bg-pale-mint border-primary' : 'bg-surface border-border'
+                      }`}
+                    >
+                      <Text className="font-label-bold text-label-md text-on-surface flex-1" numberOfLines={1}>
+                        {app.appName}
+                      </Text>
+                      <MaterialIcons
+                        name={selected ? 'check-box' : 'check-box-outline-blank'}
+                        size={20}
+                        color={selected ? Colors.primary : Colors.onSurfaceVariant}
+                      />
+                    </Pressable>
+                  );
+                })
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </ScreenContainer>
   );
 }

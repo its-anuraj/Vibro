@@ -131,10 +131,10 @@ export default function OnboardingPermissionsScreen() {
             </View>
             <Text className="font-body text-body-sm text-on-soft-sky">
               {!notificationStatus.supported
-                ? 'Live Android notification alerts activate on the Android dev build or APK. You can explore patterns and lessons right now.'
+                ? 'Vibro translates incoming Android notifications privately on device. On this platform, Voice controls and message translation remain ready to use.'
                 : notificationStatus.permissionGranted
-                  ? 'Notification Access is granted — configure your monitored apps anytime in the Notifications tab.'
-                  : 'You can grant Notification Access now or later from the Notifications tab to translate allowed messages locally.'}
+                  ? 'Notification Access is enabled — manage automatic notification haptics, quiet hours, and intensity anytime in Settings.'
+                  : 'Allow Notification Access so Vibro can convert messages, OTPs, payments, and calls into touch privately on your device. You can skip and enable it later in Settings.'}
             </Text>
             {notificationStatus.supported && !notificationStatus.permissionGranted ? (
               <SecondaryButton
@@ -161,7 +161,10 @@ export default function OnboardingPermissionsScreen() {
           </View>
         </View>
 
-        <PrimaryButton label="Start Using Vibro" icon="check" onPress={handleFinish} />
+        <View className="gap-sm">
+          <PrimaryButton label="Start Using Vibro" icon="check" onPress={handleFinish} />
+          <SecondaryButton label="Skip for Now" compact onPress={handleFinish} />
+        </View>
       </View>
     </ScreenContainer>
   );

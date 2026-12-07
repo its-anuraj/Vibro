@@ -1,507 +1,281 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Modal,
-  Pressable,
-  Switch,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, Text, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
-import { EmptyState } from '@/components/feedback/FeedbackStates';
 import { AppHeader } from '@/components/ui/AppHeader';
-import { PrimaryButton, SecondaryButton, SectionHeader } from '@/components/ui/Buttons';
-import { CategoryChip, ConfirmationModal, Toast } from '@/components/ui/InteractiveControls';
 import { ScreenContainer } from '@/components/ui/ScreenContainer';
-import { STANDARD_SIGNALS } from '@/features/haptics/codebook/signals';
-import { playStandardSignal, stopPlayback } from '@/features/haptics/playback/coordinator';
-import { VoiceNavigationCard } from '@/features/notifications/components/VoiceNavigationCard';
 import {
-  useClearNotificationEventsMutation,
-  useNotificationEvents,
-} from '@/hooks/useDataQueries';
+  ListeningIndicator,
+  MicrophoneButton,
+} from '@/features/accessibility/components/AudioAccessibilityControls';
+import { stopPlayback } from '@/features/haptics/playback/coordinator';
+import { STANDARD_SIGNALS } from '@/features/haptics/codebook/signals';
+import { replayNotificationEvent } from '@/features/notifications/processor';
+import { executeNotificationVoiceCommand } from '@/features/notifications/voiceCommands';
+import { useNotificationEvents } from '@/hooks/useDataQueries';
 import { usePlaybackLifecycle } from '@/hooks/usePlaybackLifecycle';
-import { NotificationCategory, NotificationDeliveryStatus } from '@/schemas/notification';
-import { useNotificationStore } from '@/store/notificationStore';
+import { NotificationCategory, NotificationEventRecord } from '@/schemas/notification';
+import {
+  stopAllVoiceAndAudio,
+  stopManagedVoiceRecognition,
+} from '@/services/voice/speechService';
 import { usePlaybackStore } from '@/store/playbackStore';
+import { useSpeechStore } from '@/store/speechStore';
 import { Colors } from '@/theme/tokens';
 import { formatRelativeTimestamp } from '@/utils/date';
 
-type FilterChip = 'all' | 'emergency' | 'incoming_call' | 'messages' | 'navigation' | 'other';
+const NOTIF_VOICE_OWNER_ID = 'screen_notifications_voice';
 
-const FILTER_OPTIONS: { id: FilterChip; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'emergency', label: 'Emergency' },
-  { id: 'incoming_call', label: 'Calls' },
-  { id: 'messages', label: 'Messages' },
-  { id: 'navigation', label: 'Navigation' },
-  { id: 'other', label: 'Other' },
-];
+const CATEGORY_ICON_MAP: Record<
+  NotificationCategory,
+  React.ComponentProps<typeof MaterialIcons>['name']
+> = {
+  emergency: 'warning',
+  incoming_call: 'call',
+  missed_call: 'phone-missed',
+  otp: 'pin',
+  payment: 'account-balance-wallet',
+  delivery: 'local-shipping',
+  important_message: 'mark-chat-unread',
+  message: 'chat',
+  reminder: 'event',
+  social: 'favorite-border',
+  app_update: 'system-update',
+  app_alert: 'error-outline',
+  navigation: 'navigation',
+  general: 'notifications',
+};
 
-function formatCategoryLabel(category: NotificationCategory): string {
-  switch (category) {
-    case 'incoming_call':
-      return 'Incoming Call';
-    case 'important_message':
-      return 'Important Msg';
-    case 'app_alert':
-      return 'App Alert';
-    case 'emergency':
-      return 'Emergency';
-    case 'navigation':
-      return 'Navigation';
-    case 'reminder':
-      return 'Reminder';
-    case 'message':
-      return 'Message';
-    case 'general':
-      return 'General';
+const HAPTIC_LABEL_MAP: Record<NotificationCategory, string> = {
+  emergency: 'Emergency alert',
+  incoming_call: 'Incoming call',
+  missed_call: 'Missed call',
+  otp: 'Verification code',
+  payment: 'Payment alert',
+  delivery: 'Delivery update',
+  important_message: 'Urgent message',
+  message: 'Message',
+  reminder: 'Reminder',
+  social: 'Social activity',
+  app_update: 'App update',
+  app_alert: 'Device alert',
+  navigation: 'Navigation',
+  general: 'Tactile alert',
+};
+
+function getHapticStatusBadge(item: NotificationEventRecord): {
+  converted: boolean;
+  label: string;
+} {
+  if (item.deliveryStatus === 'muted_quiet_hours') {
+    return { converted: false, label: 'Quiet Hours · Muted' };
   }
-}
-
-function formatDeliveryLabel(status: NotificationDeliveryStatus): string {
-  switch (status) {
-    case 'played':
-      return 'Played';
-    case 'queued':
-      return 'Queued';
-    case 'handled_in_background':
-      return 'Background Fallback';
-    case 'muted_quiet_hours':
-      return 'Muted (Quiet Hours)';
-    case 'muted_settings':
-      return 'Muted (Vibration Off)';
-    case 'fallback_uncertain':
-      return 'Safety Fallback';
-    case 'dismissed':
-      return 'Dismissed';
-    case 'deduplicated':
-      return 'Deduplicated';
+  if (item.deliveryStatus === 'muted_settings') {
+    return { converted: false, label: 'Vibration off' };
   }
-}
-
-function matchesCategoryFilter(category: NotificationCategory, filter: FilterChip): boolean {
-  if (filter === 'all') return true;
-  if (filter === 'messages') return category === 'message' || category === 'important_message';
-  if (filter === 'other') return category === 'reminder' || category === 'app_alert' || category === 'general';
-  return category === filter;
+  if (item.deliveryStatus === 'fallback_uncertain' || !item.signalId) {
+    return { converted: false, label: 'No tactile pattern' };
+  }
+  if (item.deliveryStatus === 'dismissed') {
+    return { converted: true, label: `${HAPTIC_LABEL_MAP[item.category]} · Dismissed` };
+  }
+  if (item.deliveryStatus === 'handled_in_background') {
+    return { converted: true, label: `${HAPTIC_LABEL_MAP[item.category]} · Haptic felt` };
+  }
+  if (item.deliveryStatus === 'queued') {
+    return { converted: true, label: `${HAPTIC_LABEL_MAP[item.category]} · Queued` };
+  }
+  return { converted: true, label: `${HAPTIC_LABEL_MAP[item.category]} · Tactile converted` };
 }
 
 export function NotificationsView({ showBack = true }: { showBack?: boolean }) {
-  const playbackOwnerId = usePlaybackLifecycle('screen_notifications');
+  const playbackOwnerId = usePlaybackLifecycle('screen_notifications', [NOTIF_VOICE_OWNER_ID]);
+  const { data: events = [] } = useNotificationEvents(60);
 
-  const {
-    status,
-    installedApps,
-    loadingStatus,
-    loadingApps,
-    lastError,
-    refreshStatus,
-    loadInstalledApps,
-    toggleAppPackage,
-    selectRecommendedApps,
-    setMonitoringEnabled,
-    setBackgroundHapticsEnabled,
-    setEmergencyPassThrough,
-    openAccessSettings,
-    openBatterySettings,
-    rebindService,
-  } = useNotificationStore();
-
-  const { data: events = [], isLoading: loadingEvents } = useNotificationEvents();
-  const clearEventsMutation = useClearNotificationEventsMutation();
+  const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
+  const [isVoiceBusy, setIsVoiceBusy] = useState(false);
+  const [voiceRetryNonce, setVoiceRetryNonce] = useState(0);
+  const [activeReplayId, setActiveReplayId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
 
   const playbackStatus = usePlaybackStore((s) => s.status);
   const activePatternId = usePlaybackStore((s) => s.activePatternId);
 
-  const [filter, setFilter] = useState<FilterChip>('all');
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [appQuery, setAppQuery] = useState('');
-  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [toastTone, setToastTone] = useState<'success' | 'info' | 'warning' | 'error'>('info');
+  const isActivelyPlaying = playbackStatus === 'playing' || playbackStatus === 'validating';
+  const effectiveActiveReplayId = isActivelyPlaying ? activeReplayId : null;
 
   useEffect(() => {
-    void refreshStatus();
-  }, [refreshStatus]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      void stopAllVoiceAndAudio(NOTIF_VOICE_OWNER_ID);
+    };
+  }, []);
 
-  const filteredEvents = useMemo(
-    () => events.filter((item) => matchesCategoryFilter(item.category, filter)),
-    [events, filter]
+  const sortedEvents = useMemo(
+    () =>
+      [...events]
+        .filter((ev) => ev.deliveryStatus !== 'suppressed_noise')
+        .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime()),
+    [events]
   );
 
-  const filteredApps = useMemo(() => {
-    const q = appQuery.trim().toLowerCase();
-    if (!q) return installedApps;
-    return installedApps.filter(
-      (app) =>
-        app.appName.toLowerCase().includes(q) ||
-        app.packageName.toLowerCase().includes(q)
-    );
-  }, [installedApps, appQuery]);
+  const handleToggleItemReplay = async (item: NotificationEventRecord) => {
+    if (!item.signalId) return;
 
-  const handleOpenPicker = async () => {
-    setPickerOpen(true);
-    if (status.supported && installedApps.length === 0) {
-      await loadInstalledApps();
+    const patternId = STANDARD_SIGNALS[item.signalId]?.patternId;
+    if (
+      isActivelyPlaying &&
+      (effectiveActiveReplayId === item.id || (patternId && activePatternId === patternId))
+    ) {
+      stopPlayback('stopped', { ownerId: playbackOwnerId });
+      setActiveReplayId(null);
+      return;
+    }
+
+    setActiveReplayId(item.id);
+    const started = await replayNotificationEvent(item, { ownerId: playbackOwnerId });
+    if (!started && mountedRef.current) {
+      setActiveReplayId(null);
     }
   };
 
-  const handleSelectRecommended = async () => {
-    await selectRecommendedApps();
-    setToastTone('success');
-    setToastMessage('Recommended communication, navigation, and calendar apps added.');
+  const handleVoiceCommandTranscript = async (transcript: string) => {
+    const clean = transcript.trim();
+    if (!clean) return;
+
+    setIsVoiceBusy(true);
+    try {
+      const outcome = await executeNotificationVoiceCommand(clean, sortedEvents);
+      if (!mountedRef.current) return;
+      setVoiceFeedback(outcome.message);
+      useSpeechStore.getState().resetMicState();
+    } finally {
+      if (mountedRef.current) {
+        setIsVoiceBusy(false);
+      }
+    }
   };
-
-  const handleRebind = async () => {
-    const ok = await rebindService();
-    setToastTone(ok ? 'success' : 'warning');
-    setToastMessage(
-      ok
-        ? 'Requested Android notification service reconnection.'
-        : 'Could not request rebind. Ensure Notification Access is enabled first.'
-    );
-  };
-
-  const handleClearLog = async () => {
-    setConfirmClearOpen(false);
-    await clearEventsMutation.mutateAsync();
-    setToastTone('info');
-    setToastMessage('Local notification log cleared.');
-  };
-
-  const headerBadge = !status.supported
-    ? 'Build Req'
-    : !status.permissionGranted
-      ? 'Needs Access'
-      : status.serviceConnected
-        ? 'Listening'
-        : 'Rebind';
-
-  const headerBadgeTone = !status.supported
-    ? 'sky'
-    : !status.permissionGranted || !status.serviceConnected
-      ? 'warning'
-      : 'mint';
 
   return (
     <ScreenContainer bottomInsetPad={showBack ? 40 : 96}>
       <AppHeader
         title="Notifications"
-        subtitle="On-device Android tactile alerts"
+        subtitle="Recent tactile alerts"
         showBack={showBack}
-        badgeText={headerBadge}
-        badgeTone={headerBadgeTone}
+        singleLineTitle
       />
 
-      <View className="px-section gap-section">
-        {toastMessage ? <Toast message={toastMessage} tone={toastTone} /> : null}
-        {lastError ? <Toast message={lastError} tone="error" /> : null}
-
-        {/* Service & Permission Status */}
-        <View
-          className="bg-pure-white border border-border rounded-md p-standard gap-standard"
-          accessibilityLiveRegion="polite"
-        >
+      <View className="px-section gap-standard">
+        {/* Element 1: Accessible Voice Control */}
+        <View className="bg-pure-white border border-border rounded-md p-compact gap-sm">
           <View className="flex-row items-center justify-between gap-compact">
-            <View className="flex-row items-center gap-compact flex-1">
-              <View className="w-10 h-10 rounded-sm bg-soft-mint items-center justify-center">
-                <MaterialIcons
-                  name={
-                    !status.supported
-                      ? 'phonelink-setup'
-                      : status.permissionGranted
-                        ? 'notifications-active'
-                        : 'notifications-off'
-                  }
-                  size={22}
-                  color={Colors.primary}
-                />
-              </View>
-              <View className="flex-1 gap-minimal">
-                <Text className="font-headline text-headline-sm text-on-surface">
-                  {!status.supported
-                    ? 'Android Native Listener Unavailable Here'
-                    : !status.permissionGranted
-                      ? 'Notification Access Required'
-                      : status.serviceConnected
-                        ? 'Notification Listener Active'
-                        : 'Permission Granted — Service Disconnected'}
-                </Text>
-                <Text className="font-body text-body-sm text-on-surface-variant">
-                  {!status.supported
-                    ? 'Live Android notification monitoring requires the Android dev client or APK build. Web, iOS, and Expo Go cannot host Android NotificationListenerService.'
-                    : !status.permissionGranted
-                      ? 'Enable Vibro under Android Notification Access settings to translate allowed notifications into vibration patterns locally.'
-                      : status.serviceConnected
-                        ? 'Notifications from selected apps are classified privately on your device.'
-                        : 'Android paused the listener binding. Tap Rebind Listener Service or toggle access off and on.'}
-                </Text>
-              </View>
-            </View>
-          </View>
-
-          {status.supported ? (
-            <View className="gap-sm">
-              {!status.permissionGranted ? (
-                <PrimaryButton
-                  label="Open Notification Access Settings"
-                  icon="settings"
-                  onPress={() => void openAccessSettings()}
-                />
-              ) : !status.serviceConnected ? (
-                <PrimaryButton
-                  label="Rebind Listener Service"
-                  icon="refresh"
-                  onPress={() => void handleRebind()}
-                />
-              ) : null}
-
-              <View className="flex-row gap-sm">
-                <View className="flex-1">
-                  <SecondaryButton
-                    label={loadingStatus ? 'Checking...' : 'Refresh Status'}
-                    icon="sync"
-                    compact
-                    onPress={() => void refreshStatus()}
-                  />
-                </View>
-                {status.permissionGranted && !status.batteryOptimizationIgnored ? (
-                  <View className="flex-1">
-                    <SecondaryButton
-                      label="Battery Settings"
-                      icon="battery-alert"
-                      tone="mint"
-                      compact
-                      onPress={() => void openBatterySettings()}
-                    />
-                  </View>
-                ) : null}
-              </View>
-
-              {status.permissionGranted ? (
-                <View className="bg-pale-mint border border-border rounded-input p-compact flex-row items-center gap-sm">
-                  <MaterialIcons
-                    name={status.batteryOptimizationIgnored ? 'verified' : 'info-outline'}
-                    size={18}
-                    color={status.batteryOptimizationIgnored ? Colors.primary : Colors.warning}
-                  />
-                  <Text className="font-body text-body-sm text-on-surface flex-1">
-                    {status.batteryOptimizationIgnored
-                      ? 'Unrestricted background battery is active so alerts remain reliable when the screen is off.'
-                      : 'Android battery optimization may delay background alerts. Exempt Vibro in Battery Settings for reliability.'}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-          ) : null}
-        </View>
-
-        {/* Monitoring & Safety Controls */}
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-standard">
-          <SectionHeader title="Monitoring Rules" />
-
-          <View className="flex-row items-center justify-between gap-compact">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-md text-on-surface">
-                Monitor Selected Apps
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Convert incoming notifications from your allowlist into tactile alerts.
-              </Text>
-            </View>
-            <Switch
-              value={status.monitoringEnabled}
-              disabled={!status.supported}
-              onValueChange={(val) => void setMonitoringEnabled(val)}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={status.monitoringEnabled ? Colors.primary : Colors.pureWhite}
-              accessibilityLabel="Monitor Selected Apps"
-            />
-          </View>
-
-          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-md text-on-surface">
-                Background Vibrator Fallback
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Play category tactile cues directly in Android when Vibro is closed.
-              </Text>
-            </View>
-            <Switch
-              value={status.backgroundHapticsEnabled}
-              disabled={!status.supported}
-              onValueChange={(val) => void setBackgroundHapticsEnabled(val)}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={status.backgroundHapticsEnabled ? Colors.primary : Colors.pureWhite}
-              accessibilityLabel="Background Vibrator Fallback"
-            />
-          </View>
-
-          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-md text-on-surface">
-                Emergency Pass-Through
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Allow critical weather, cell broadcast, or alarm alerts even if their app is unselected.
-              </Text>
-            </View>
-            <Switch
-              value={status.emergencyPassThrough}
-              disabled={!status.supported}
-              onValueChange={(val) => void setEmergencyPassThrough(val)}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={status.emergencyPassThrough ? Colors.primary : Colors.pureWhite}
-              accessibilityLabel="Emergency Pass-Through"
-            />
-          </View>
-        </View>
-
-        {/* Voice Feedback & Push-to-Talk Nav Commands */}
-        <VoiceNavigationCard />
-
-        {/* Monitored Apps Allowlist */}
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
-          <SectionHeader
-            title="Monitored Apps"
-            actionLabel="Choose Apps"
-            onAction={() => void handleOpenPicker()}
-          />
-          <Text className="font-body text-body-sm text-on-surface-variant">
-            {status.monitoredPackages.length === 0
-              ? 'No non-emergency apps selected yet. Choose apps like WhatsApp, Messages, Phone, or Maps so unrelated noise stays silent.'
-              : `${status.monitoredPackages.length} app${
-                  status.monitoredPackages.length === 1 ? '' : 's'
-                } allowed to trigger tactile alerts.`}
-          </Text>
-
-          {status.monitoredPackages.length > 0 ? (
-            <View className="flex-row flex-wrap gap-sm">
-              {status.monitoredPackages.slice(0, 6).map((pkg) => {
-                const match = installedApps.find((a) => a.packageName === pkg);
-                return (
-                  <View
-                    key={pkg}
-                    className="px-compact py-minimal rounded-full bg-pale-mint border border-border"
-                  >
-                    <Text className="font-label text-label-sm text-on-surface">
-                      {match?.appName ?? pkg.split('.').slice(-1)[0]}
-                    </Text>
-                  </View>
-                );
-              })}
-              {status.monitoredPackages.length > 6 ? (
-                <View className="px-compact py-minimal rounded-full bg-soft-sky">
-                  <Text className="font-label text-label-sm text-on-soft-sky">
-                    +{status.monitoredPackages.length - 6} more
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-          ) : null}
-
-          <View className="flex-row gap-sm pt-minimal">
             <View className="flex-1">
-              <SecondaryButton
-                label="Choose Apps"
-                icon="apps"
-                compact
-                onPress={() => void handleOpenPicker()}
-              />
-            </View>
-            {status.supported ? (
-              <View className="flex-1">
-                <SecondaryButton
-                  label="Add Recommended"
-                  icon="auto-awesome"
-                  tone="mint"
-                  compact
-                  onPress={() => void handleSelectRecommended()}
-                />
-              </View>
-            ) : null}
-          </View>
-        </View>
-
-        {/* On-Device Notification Event Feed */}
-        <View className="gap-compact">
-          <SectionHeader
-            title="Recent Processed Notifications"
-            actionLabel={events.length > 0 ? 'Clear Log' : undefined}
-            onAction={events.length > 0 ? () => setConfirmClearOpen(true) : undefined}
-          />
-
-          <View className="flex-row flex-wrap gap-sm">
-            {FILTER_OPTIONS.map((opt) => (
-              <CategoryChip
-                key={opt.id}
-                label={opt.label}
-                selected={filter === opt.id}
-                onPress={() => setFilter(opt.id)}
-              />
-            ))}
-          </View>
-
-          {loadingEvents ? (
-            <View className="bg-pure-white border border-border rounded-md p-standard flex-row items-center gap-compact">
-              <ActivityIndicator size="small" color={Colors.primary} />
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Loading on-device notification log...
+              <Text className="font-label-bold text-label-md text-on-surface" numberOfLines={1}>
+                Voice Control
+              </Text>
+              <Text className="font-body text-body-sm text-on-surface-variant" numberOfLines={1}>
+                {voiceFeedback ?? 'Ask to play or repeat recent alerts'}
               </Text>
             </View>
-          ) : filteredEvents.length === 0 ? (
-            <EmptyState
-              icon="notifications-none"
-              title="No recorded notifications yet"
-              description={
-                filter === 'all'
-                  ? 'Allowed Android notifications are processed locally and recorded here with their tactile signal and delivery status.'
-                  : 'No recorded notifications match this category filter yet.'
-              }
+            <MicrophoneButton
+              ownerId={NOTIF_VOICE_OWNER_ID}
+              compact
+              label="Voice"
+              activeLabel="Listening"
+              activeTone="mint"
+              preStartAnnouncement="Speak now."
+              continuous
+              manualFinalizeOnStop
+              retryNonce={voiceRetryNonce}
+              disabled={isVoiceBusy}
+              onBeforeStart={() => setVoiceFeedback(null)}
+              onCancel={() => {
+                setIsVoiceBusy(false);
+                setVoiceFeedback(null);
+              }}
+              accessibilityLabel="Voice command for notifications"
+              onFinalTranscript={(text) => {
+                void handleVoiceCommandTranscript(text);
+              }}
             />
-          ) : (
-            <View className="gap-compact">
-              {filteredEvents.map((item) => {
-                const signalDef = item.signalId ? STANDARD_SIGNALS[item.signalId] : null;
-                const isPlaying =
-                  playbackStatus === 'playing' &&
-                  signalDef !== null &&
-                  activePatternId === signalDef.patternId;
+          </View>
 
-                return (
-                  <View
-                    key={item.id}
-                    accessible
-                    accessibilityLabel={`${item.appName}, ${formatCategoryLabel(item.category)}. ${item.title}. ${formatDeliveryLabel(item.deliveryStatus)}.`}
-                    className="bg-pure-white border border-border rounded-md p-standard gap-sm"
-                  >
-                    <View className="flex-row items-center justify-between gap-sm">
-                      <View className="flex-row items-center gap-sm flex-1">
-                        <View className="px-sm py-minimal rounded-full bg-soft-mint">
-                          <Text className="font-label text-label-sm text-on-soft-mint">
-                            {formatCategoryLabel(item.category)}
-                          </Text>
-                        </View>
-                        <Text
-                          className="font-label-bold text-label-md text-on-surface flex-1"
-                          numberOfLines={1}
-                        >
-                          {item.appName}
-                        </Text>
+          <ListeningIndicator
+            ownerId={NOTIF_VOICE_OWNER_ID}
+            variant="minimal"
+            idlePrompt="Speak naturally now."
+            primaryActionLabel="Stop & Run"
+            processingLabel="Running command..."
+            isBusy={isVoiceBusy}
+            onCancel={() => {
+              setIsVoiceBusy(false);
+              setVoiceFeedback(null);
+            }}
+            onPrimaryAction={() => stopManagedVoiceRecognition(NOTIF_VOICE_OWNER_ID)}
+            onRetry={() => setVoiceRetryNonce((n) => n + 1)}
+          />
+        </View>
+
+        {/* Element 2: Chronological Notifications List */}
+        {sortedEvents.length === 0 ? (
+          <View className="bg-pure-white border border-border rounded-md p-standard items-center gap-sm py-8">
+            <View className="w-12 h-12 rounded-full bg-surface items-center justify-center border border-border">
+              <MaterialIcons name="notifications-none" size={24} color={Colors.onSurfaceVariant} />
+            </View>
+            <Text className="font-label-bold text-label-lg text-on-surface">
+              No notifications yet
+            </Text>
+            <Text className="font-body text-body-sm text-on-surface-variant text-center">
+              Incoming alerts will appear here when converted to touch.
+            </Text>
+          </View>
+        ) : (
+          <View className="gap-sm">
+            {sortedEvents.map((item) => {
+              const statusBadge = getHapticStatusBadge(item);
+              const isPlayingThis = isActivelyPlaying && effectiveActiveReplayId === item.id;
+              const canPlay = Boolean(item.signalId);
+
+              return (
+                <Pressable
+                  key={item.id}
+                  onPress={() => void handleToggleItemReplay(item)}
+                  disabled={!canPlay}
+                  accessibilityRole={canPlay ? 'button' : 'text'}
+                  accessibilityLabel={`${item.appName}, ${item.title}. ${statusBadge.label}. ${
+                    canPlay ? 'Tap to feel haptic pattern.' : ''
+                  }`}
+                  className={`bg-pure-white border rounded-md p-compact gap-xs ${
+                    isPlayingThis
+                      ? 'border-primary bg-pale-mint'
+                      : 'border-border active:bg-pale-mint'
+                  }`}
+                >
+                  <View className="flex-row items-center justify-between gap-sm">
+                    <View className="flex-row items-center gap-xs flex-1">
+                      <View className="w-7 h-7 rounded-sm bg-soft-mint items-center justify-center shrink-0">
+                        <MaterialIcons
+                          name={CATEGORY_ICON_MAP[item.category] ?? 'notifications'}
+                          size={15}
+                          color={Colors.primary}
+                        />
                       </View>
-                      <Text className="font-body text-body-sm text-on-surface-variant">
-                        {formatRelativeTimestamp(item.receivedAt)}
+                      <Text
+                        className="font-label-bold text-label-sm text-on-surface flex-1"
+                        numberOfLines={1}
+                      >
+                        {item.appName}
                       </Text>
                     </View>
+                    <Text className="font-body text-body-sm text-on-surface-variant shrink-0">
+                      {formatRelativeTimestamp(item.receivedAt)}
+                    </Text>
+                  </View>
 
-                    <Text className="font-label-bold text-label-lg text-on-surface">
+                  <View className="gap-minimal pl-9">
+                    <Text className="font-label-bold text-label-md text-on-surface" numberOfLines={1}>
                       {item.title}
                     </Text>
-
                     {item.bodyPreview ? (
                       <Text
                         className="font-body text-body-sm text-on-surface-variant"
@@ -511,200 +285,42 @@ export function NotificationsView({ showBack = true }: { showBack?: boolean }) {
                       </Text>
                     ) : null}
 
-                    <View className="flex-row flex-wrap items-center justify-between gap-sm pt-minimal border-t border-border">
-                      <View className="flex-row flex-wrap items-center gap-sm flex-1">
-                        <View className="px-sm py-minimal rounded-full bg-pale-mint border border-border">
-                          <Text className="font-label text-label-sm text-on-surface">
-                            {signalDef ? signalDef.name : 'Spoken / Screen Fallback'}
-                          </Text>
-                        </View>
-                        <View className="px-sm py-minimal rounded-full bg-soft-sky">
-                          <Text className="font-label text-label-sm text-on-soft-sky">
-                            {formatDeliveryLabel(item.deliveryStatus)}
-                          </Text>
-                        </View>
-                        <Text className="font-body text-body-sm text-on-surface-variant">
-                          {Math.round(item.confidence * 100)}% conf
+                    <View className="flex-row items-center justify-between pt-minimal">
+                      <View
+                        className={`flex-row items-center gap-minimal px-sm py-0.5 rounded-full ${
+                          statusBadge.converted ? 'bg-soft-mint' : 'bg-surface'
+                        }`}
+                      >
+                        <View
+                          className={`w-2 h-2 rounded-full ${
+                            statusBadge.converted ? 'bg-primary' : 'bg-on-surface-variant'
+                          }`}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          className={`font-label text-label-sm ${
+                            statusBadge.converted ? 'text-on-soft-mint' : 'text-on-surface-variant'
+                          }`}
+                        >
+                          {isPlayingThis ? 'Playing pattern...' : statusBadge.label}
                         </Text>
                       </View>
 
-                      {signalDef && item.signalId ? (
-                        <Pressable
-                          onPress={() => {
-                            if (isPlaying) {
-                              stopPlayback('stopped', { ownerId: playbackOwnerId });
-                            } else if (item.signalId) {
-                              void playStandardSignal(item.signalId, {
-                                ownerId: playbackOwnerId,
-                                source: 'user',
-                              });
-                            }
-                          }}
-                          accessibilityRole="button"
-                          accessibilityLabel={
-                            isPlaying
-                              ? `Stop tactile preview for ${signalDef.name}`
-                              : `Replay ${signalDef.name} tactile pattern`
-                          }
-                          className="px-compact py-sm rounded-full bg-primary active:opacity-90 flex-row items-center gap-minimal min-h-10"
-                        >
-                          <MaterialIcons
-                            name={isPlaying ? 'stop' : 'vibration'}
-                            size={16}
-                            color={Colors.onPrimary}
-                          />
-                          <Text className="font-label text-label-sm text-on-primary">
-                            {isPlaying ? 'Stop' : 'Feel Again'}
-                          </Text>
-                        </Pressable>
+                      {canPlay ? (
+                        <MaterialIcons
+                          name={isPlayingThis ? 'stop-circle' : 'vibration'}
+                          size={18}
+                          color={isPlayingThis ? Colors.primary : Colors.onSurfaceVariant}
+                        />
                       ) : null}
                     </View>
                   </View>
-                );
-              })}
-            </View>
-          )}
-        </View>
-      </View>
-
-      {/* Installed Apps Allowlist Modal */}
-      <Modal
-        visible={pickerOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setPickerOpen(false)}
-      >
-        <View className="flex-1 bg-black/40 justify-end">
-          <View className="bg-pure-white rounded-t-lg border-t border-border p-section max-h-[82%] gap-standard">
-            <View className="flex-row items-center justify-between gap-compact">
-              <View className="flex-1">
-                <Text className="font-headline text-headline-md text-on-surface">
-                  Select Monitored Apps
-                </Text>
-                <Text className="font-body text-body-sm text-on-surface-variant">
-                  Only checked apps vibrate unless Emergency Pass-Through triggers.
-                </Text>
-              </View>
-              <Pressable
-                onPress={() => setPickerOpen(false)}
-                accessibilityRole="button"
-                accessibilityLabel="Close app picker"
-                className="w-11 h-11 rounded-full bg-pale-mint border border-border items-center justify-center"
-              >
-                <MaterialIcons name="close" size={20} color={Colors.onSurface} />
-              </Pressable>
-            </View>
-
-            {status.supported ? (
-              <>
-                <TextInput
-                  value={appQuery}
-                  onChangeText={setAppQuery}
-                  placeholder="Search installed apps..."
-                  placeholderTextColor={Colors.onSurfaceVariant}
-                  accessibilityLabel="Search installed apps"
-                  className="bg-surface border border-border rounded-input px-standard py-compact font-body text-body-md text-on-surface"
-                />
-
-                {loadingApps ? (
-                  <View className="py-lg items-center gap-sm">
-                    <ActivityIndicator size="small" color={Colors.primary} />
-                    <Text className="font-body text-body-sm text-on-surface-variant">
-                      Reading launchable apps on device...
-                    </Text>
-                  </View>
-                ) : (
-                  <FlatList
-                    data={filteredApps}
-                    keyExtractor={(item) => item.packageName}
-                    style={{ maxHeight: 360 }}
-                    ItemSeparatorComponent={() => <View className="h-2" />}
-                    ListEmptyComponent={() => (
-                      <Text className="font-body text-body-sm text-on-surface-variant py-standard text-center">
-                        No matching installed apps found.
-                      </Text>
-                    )}
-                    renderItem={({ item }) => {
-                      const selected = status.monitoredPackages.includes(item.packageName);
-                      return (
-                        <Pressable
-                          onPress={() => void toggleAppPackage(item.packageName)}
-                          accessibilityRole="checkbox"
-                          accessibilityState={{ checked: selected }}
-                          accessibilityLabel={`${item.appName}${item.recommended ? ', recommended' : ''}`}
-                          className={`min-h-12 px-standard py-sm rounded-input border flex-row items-center justify-between gap-compact ${
-                            selected ? 'bg-pale-mint border-primary' : 'bg-pure-white border-border'
-                          }`}
-                        >
-                          <View className="flex-1 gap-minimal">
-                            <View className="flex-row items-center gap-sm">
-                              <Text
-                                className="font-label-bold text-label-md text-on-surface"
-                                numberOfLines={1}
-                              >
-                                {item.appName}
-                              </Text>
-                              {item.recommended ? (
-                                <View className="px-sm py-minimal rounded-full bg-soft-mint">
-                                  <Text className="font-label text-label-sm text-on-soft-mint">
-                                    Recommended
-                                  </Text>
-                                </View>
-                              ) : null}
-                            </View>
-                            <Text
-                              className="font-body text-body-sm text-on-surface-variant"
-                              numberOfLines={1}
-                            >
-                              {item.packageName}
-                            </Text>
-                          </View>
-                          <MaterialIcons
-                            name={selected ? 'check-box' : 'check-box-outline-blank'}
-                            size={24}
-                            color={selected ? Colors.primary : Colors.onSurfaceVariant}
-                          />
-                        </Pressable>
-                      );
-                    }}
-                  />
-                )}
-
-                <View className="flex-row gap-sm">
-                  <View className="flex-1">
-                    <SecondaryButton
-                      label="Add Recommended"
-                      tone="mint"
-                      onPress={() => void handleSelectRecommended()}
-                    />
-                  </View>
-                  <View className="flex-1">
-                    <PrimaryButton label="Done" onPress={() => setPickerOpen(false)} />
-                  </View>
-                </View>
-              </>
-            ) : (
-              <EmptyState
-                icon="android"
-                title="Android Build Required"
-                description="Installed app discovery queries PackageManager inside the Android dev client or APK build. Install the Android build to configure app-specific notifications."
-                actionLabel="Close"
-                onAction={() => setPickerOpen(false)}
-              />
-            )}
+                </Pressable>
+              );
+            })}
           </View>
-        </View>
-      </Modal>
-
-      <ConfirmationModal
-        visible={confirmClearOpen}
-        title="Clear Notification Log?"
-        message="This permanently removes the local on-device history of processed notifications. Your app allowlist stays intact."
-        confirmLabel="Clear Log"
-        destructive
-        onConfirm={() => void handleClearLog()}
-        onCancel={() => setConfirmClearOpen(false)}
-      />
+        )}
+      </View>
     </ScreenContainer>
   );
 }

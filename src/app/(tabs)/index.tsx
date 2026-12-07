@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { IconButton, PrimaryButton, SectionHeader } from '@/components/ui/Buttons';
-import { Toast } from '@/components/ui/InteractiveControls';
 import { ScreenContainer } from '@/components/ui/ScreenContainer';
 import { EXAMPLE_MESSAGES, findOfficialPatternById, OFFICIAL_PATTERNS } from '@/constants/patterns';
 import { announceAccessibilityMessage } from '@/features/accessibility/accessibilityService';
@@ -37,7 +36,7 @@ import { Colors } from '@/theme/tokens';
 const HOME_VOICE_OWNER_ID = 'screen_home_voice';
 
 export default function HomeScreen() {
-  const playbackOwnerId = usePlaybackLifecycle('screen_home');
+  const playbackOwnerId = usePlaybackLifecycle('screen_home', [HOME_VOICE_OWNER_ID]);
   const router = useRouter();
   const greeting = useDynamicGreeting();
   const { isSignedIn, getToken } = useAppAuth();
@@ -49,7 +48,6 @@ export default function HomeScreen() {
 
   const [draft, setDraft] = useState('');
   const [sampleIdx, setSampleIdx] = useState(0);
-  const [voiceStatusNote, setVoiceStatusNote] = useState<string | null>(null);
   const [isVoiceTranslating, setIsVoiceTranslating] = useState(false);
   const [voiceRetryNonce, setVoiceRetryNonce] = useState(0);
 
@@ -112,24 +110,14 @@ export default function HomeScreen() {
     };
   }, []);
 
-  useFocusEffect(
-    useCallback(() => {
-      return () => {
-        void stopAllVoiceAndAudio(HOME_VOICE_OWNER_ID);
-      };
-    }, [])
-  );
-
   const handleVoiceStart = () => {
     draftBeforeVoiceRef.current = draft;
-    setVoiceStatusNote(null);
   };
 
   const handleVoiceCancel = () => {
     translatingVoiceRef.current = false;
     setIsVoiceTranslating(false);
     setDraft(draftBeforeVoiceRef.current);
-    setVoiceStatusNote(null);
   };
 
   const handleHomeVoiceFinalTranscript = async (finalText: string) => {
@@ -139,14 +127,13 @@ export default function HomeScreen() {
     const parsed = MessageInputSchema.safeParse({ message: cleanText });
     if (!parsed.success) {
       setDraft(cleanText);
-      setVoiceStatusNote(
+      announceAccessibilityMessage(
         parsed.error.issues[0]?.message ?? 'Please enter a valid message to translate.'
       );
       return;
     }
 
     setDraft(cleanText);
-    setVoiceStatusNote(null);
     startDraftFromHome(cleanText);
 
     translatingVoiceRef.current = true;
@@ -176,7 +163,7 @@ export default function HomeScreen() {
       const fallbackErr =
         "We couldn't translate that voice message right now. Review your draft or tap Translate Message.";
       setTranslationError(fallbackErr);
-      setVoiceStatusNote(fallbackErr);
+      announceAccessibilityMessage(fallbackErr);
       useSpeechStore.getState().resetMicState();
     } finally {
       translatingVoiceRef.current = false;
@@ -233,7 +220,6 @@ export default function HomeScreen() {
                   onCancel={handleVoiceCancel}
                   accessibilityLabel="Voice dictation or navigation command"
                   onInterimTranscript={(interim) => {
-                    setVoiceStatusNote(null);
                     setDraft(interim);
                   }}
                   onFinalTranscript={(text) => {
@@ -258,7 +244,6 @@ export default function HomeScreen() {
             onPrimaryAction={() => stopManagedVoiceRecognition(HOME_VOICE_OWNER_ID)}
             onRetry={() => setVoiceRetryNonce((n) => n + 1)}
           />
-          {voiceStatusNote ? <Toast message={voiceStatusNote} tone="info" /> : null}
 
           <View className="relative">
             <TextInput

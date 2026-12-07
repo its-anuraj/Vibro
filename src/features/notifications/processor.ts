@@ -48,6 +48,8 @@ export interface NotificationProcessorDeps {
   nowMs?: () => number;
   saveEvent?: typeof notificationRepository.add;
   markDismissed?: typeof notificationRepository.markDismissedByKey;
+  updateDeliveryStatus?: typeof notificationRepository.updateDeliveryStatusById;
+  pruneExcess?: typeof notificationRepository.pruneExcess;
   playSignal?: (signalId: StandardSignalId, options?: PlaybackRequestOptions) => Promise<boolean>;
   playPattern?: (pattern: HapticEnginePattern, options?: PlaybackRequestOptions) => Promise<boolean>;
   stopHaptics?: (reason?: 'stopped' | 'idle') => void;
@@ -62,6 +64,7 @@ export interface ProcessNotificationResult {
     | 'processed'
     | 'deduplicated'
     | 'suppressed_navigation'
+    | 'suppressed_noise'
     | 'invalid_payload'
     | 'ignored_summary'
     | 'background_imported';
@@ -165,6 +168,14 @@ export async function processIncomingNotification(
     return { outcome: 'ignored_summary' };
   }
 
+  if (classification.isNoise) {
+    return {
+      outcome: 'suppressed_noise',
+      classification,
+      deliveryStatus: 'suppressed_noise',
+    };
+  }
+
   const now = deps.nowMs?.() ?? Date.now();
   const isNavCategory = classification.category === 'navigation' && Boolean(classification.navigation);
   const fingerprint = buildDedupFingerprint(raw, classification);
@@ -212,6 +223,10 @@ export async function processIncomingNotification(
       accessibleSummary: classification.accessibleSummary,
       receivedAt,
     });
+    if (!deps.saveEvent || deps.pruneExcess) {
+      const pruneFn = deps.pruneExcess ?? notificationRepository.pruneExcess;
+      void pruneFn(250).catch(() => undefined);
+    }
     deps.onInvalidateLog?.();
     return {
       outcome: 'background_imported',
@@ -224,6 +239,10 @@ export async function processIncomingNotification(
   let deliveryStatus: NotificationDeliveryStatus;
   let navigationDecision: NavigationSequenceDecision['decision'] | undefined;
   let spokenMessage = classification.accessibleSummary;
+  let persistedRecordId: string | null = null;
+  const updateDeliveryStatusFn =
+    deps.updateDeliveryStatus ??
+    (!deps.saveEvent ? notificationRepository.updateDeliveryStatusById : undefined);
 
   if (isNavCategory && classification.navigation) {
     const navTimestampMs =
@@ -285,6 +304,13 @@ export async function processIncomingNotification(
       source: 'notification',
       priority: classification.priority,
       isEmergency: classification.isEmergency,
+      onPlaybackOutcome: (outcome) => {
+        if (outcome === 'completed' && persistedRecordId && updateDeliveryStatusFn) {
+          void updateDeliveryStatusFn(persistedRecordId, 'played').then(() => {
+            deps.onInvalidateLog?.();
+          });
+        }
+      },
     });
 
     if (played) {
@@ -313,6 +339,12 @@ export async function processIncomingNotification(
     accessibleSummary: spokenMessage,
     receivedAt,
   });
+  persistedRecordId = record.id;
+
+  if (!deps.saveEvent || deps.pruneExcess) {
+    const pruneFn = deps.pruneExcess ?? notificationRepository.pruneExcess;
+    void pruneFn(250).catch(() => undefined);
+  }
 
   deps.onInvalidateLog?.();
 
@@ -437,4 +469,54 @@ export function startNotificationProcessor(options?: {
   void useNotificationStore.getState().refreshStatus();
 
   return unsubscribe;
+}
+
+/**
+ * Replays the deterministic tactile pattern associated with a saved notification record.
+ * Never fabricates patterns when no safe signal exists for the notification.
+ */
+export async function replayNotificationEvent(
+  event: {
+    packageName: string;
+    appName: string;
+    title: string;
+    bodyPreview: string;
+    category: NotificationCategory;
+    signalId: StandardSignalId | null;
+  },
+  options: PlaybackRequestOptions = {}
+): Promise<boolean> {
+  let signalId = event.signalId;
+  let isEmergency = event.category === 'emergency';
+
+  if (!signalId) {
+    const reclassified = classifyIncomingNotification({
+      notificationKey: `replay|${event.packageName}|${event.title}`,
+      packageName: event.packageName,
+      appName: event.appName,
+      title: event.title,
+      text: event.bodyPreview,
+      bigText: '',
+      subText: '',
+      textLines: [],
+      category: null,
+      isOngoing: false,
+      isGroupSummary: false,
+      postTime: Date.now(),
+      receivedAtMs: Date.now(),
+      handledInBackground: false,
+    });
+    if (reclassified.isNoise || reclassified.requiresFallback || !reclassified.signalId) {
+      return false;
+    }
+    signalId = reclassified.signalId;
+    isEmergency = reclassified.isEmergency;
+  }
+
+  return playStandardSignal(signalId, {
+    source: 'user',
+    ownerId: 'screen_notifications',
+    isEmergency,
+    ...options,
+  });
 }

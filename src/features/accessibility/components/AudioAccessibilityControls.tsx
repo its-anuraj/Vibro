@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { openSystemAccessibilityOrAppSettings } from '@/features/accessibility/accessibilityService';
@@ -74,12 +74,15 @@ export function MicrophoneButton({
     onInterimTranscript,
     onFinalTranscript,
   });
-  callbacksRef.current = {
-    onBeforeStart,
-    onCancel,
-    onInterimTranscript,
-    onFinalTranscript,
-  };
+
+  useEffect(() => {
+    callbacksRef.current = {
+      onBeforeStart,
+      onCancel,
+      onInterimTranscript,
+      onFinalTranscript,
+    };
+  }, [onBeforeStart, onCancel, onInterimTranscript, onFinalTranscript]);
 
   const isThisOwner = activeMicOwner === ownerId;
   const isPreparing = isThisOwner && micStatus === 'preparing';
@@ -97,7 +100,7 @@ export function MicrophoneButton({
     };
   }, [ownerId]);
 
-  const beginVoiceSession = async () => {
+  const beginVoiceSession = useCallback(async () => {
     if (disabled || isProcessing || isSessionActive) return;
     callbacksRef.current.onBeforeStart?.();
     cleanupRef.current?.();
@@ -119,7 +122,17 @@ export function MicrophoneButton({
       return;
     }
     cleanupRef.current = cleanup;
-  };
+  }, [
+    announcementTimeoutMs,
+    continuous,
+    disabled,
+    isProcessing,
+    isSessionActive,
+    manualFinalizeOnStop,
+    ownerId,
+    postSpeechGuardMs,
+    preStartAnnouncement,
+  ]);
 
   useEffect(() => {
     if (retryNonce > lastRetryNonceRef.current) {
@@ -128,8 +141,7 @@ export function MicrophoneButton({
     } else {
       lastRetryNonceRef.current = retryNonce;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [retryNonce]);
+  }, [beginVoiceSession, retryNonce]);
 
   const handlePress = async () => {
     if (disabled || isProcessing) return;

@@ -702,6 +702,25 @@ export const notificationRepository = {
     );
   },
 
+  async updateDeliveryStatusById(
+    id: string,
+    deliveryStatus: NotificationDeliveryStatus
+  ): Promise<void> {
+    const db = await getDatabase();
+    await db.runAsync(
+      `UPDATE local_notification_events SET delivery_status = ? WHERE id = ?`,
+      [deliveryStatus, id]
+    );
+  },
+
+  async pruneExcess(maxCount = 250): Promise<void> {
+    const db = await getDatabase();
+    await db.runAsync(
+      `DELETE FROM local_notification_events WHERE id NOT IN (SELECT id FROM local_notification_events ORDER BY received_at DESC LIMIT ?)`,
+      [maxCount]
+    );
+  },
+
   async clearAll(): Promise<void> {
     const db = await getDatabase();
     await db.runAsync(`DELETE FROM local_notification_events`);

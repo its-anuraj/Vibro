@@ -333,9 +333,13 @@ export function resolvePriorityTransition(params: {
   activePriority: PlaybackPriority | null;
   incomingPriority: PlaybackPriority;
   source: 'user' | 'notification' | 'navigation' | 'learning';
+  queueIfBusy?: boolean;
 }): PriorityDecision {
   if (!params.isCurrentlyPlaying || params.activePriority === null) {
     return 'play_now';
+  }
+  if (params.queueIfBusy) {
+    return 'queue';
   }
   if (params.source === 'user' || params.source === 'learning') {
     return 'interrupt_and_play';

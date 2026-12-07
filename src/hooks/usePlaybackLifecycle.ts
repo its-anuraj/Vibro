@@ -9,12 +9,16 @@ import { stopAllVoiceAndAudio } from '@/services/voice/speechService';
  * Global app-background cancellation is handled once in the root layout so nested screens
  * never register conflicting AppState listeners.
  */
-export function usePlaybackLifecycle(explicitOwnerId?: string): string {
+export function usePlaybackLifecycle(
+  explicitOwnerId?: string,
+  extraVoiceOwners: string[] = []
+): string {
   const autoId = useId();
   const ownerId = useMemo(
     () => explicitOwnerId ?? `screen_${autoId}`,
     [autoId, explicitOwnerId]
   );
+  const extraOwnersKey = extraVoiceOwners.join('|');
 
   useFocusEffect(
     useCallback(() => {
@@ -22,8 +26,15 @@ export function usePlaybackLifecycle(explicitOwnerId?: string): string {
       return () => {
         stopPlayback('idle', { ownerId });
         void stopAllVoiceAndAudio(ownerId);
+        if (extraOwnersKey) {
+          for (const extraOwner of extraOwnersKey.split('|')) {
+            if (extraOwner) {
+              void stopAllVoiceAndAudio(extraOwner);
+            }
+          }
+        }
       };
-    }, [ownerId])
+    }, [ownerId, extraOwnersKey])
   );
 
   return ownerId;

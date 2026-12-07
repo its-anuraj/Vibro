@@ -8,6 +8,7 @@ import CustomPatternEditorScreen from '@/app/patterns/custom/editor';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { TalkBackGuideModal } from '@/features/accessibility/TalkBackGuideModal';
 import { NotificationsView } from '@/features/notifications/NotificationsView';
+import { SettingsView } from '@/features/profile/SettingsView';
 import { encodeSemanticMeaning } from '@/features/haptics/engine/encoder';
 import { useNotificationStore } from '@/store/notificationStore';
 import { usePreferencesStore } from '@/store/preferencesStore';
@@ -102,9 +103,14 @@ describe('Project-Wide Vibro Branding Consistency', () => {
     expect(editor.queryByText(/HapticLang/i)).toBeNull();
 
     const notif = await render(<NotificationsView showBack={false} />);
-    expect(notif.getByText(/Enable Vibro under Android Notification Access/)).toBeTruthy();
-    expect(notif.getByText(/when Vibro is closed/)).toBeTruthy();
+    expect(notif.getByText('Notifications')).toBeTruthy();
+    expect(notif.getByText('Voice')).toBeTruthy();
     expect(notif.queryByText(/HapticLang/i)).toBeNull();
+
+    const settings = await render(<SettingsView showBack={false} />);
+    expect(settings.getByText(/Enable Vibro under Android Notification Access/)).toBeTruthy();
+    expect(settings.getByText(/when Vibro is closed/)).toBeTruthy();
+    expect(settings.queryByText(/HapticLang/i)).toBeNull();
   });
 
   it('uses Vibro in TalkBack guide, spoken test cue, and unsupported encoder messages', async () => {
