@@ -51,3 +51,13 @@ modules/**/android/.cxx/
 supabase/.temp/
 *.apk
 *.aab
+
+# local test media, Python venvs, and coverage artifacts
+.venv/
+venv/
+coverage/
+*.mp3
+*.mp4
+*.wav
+*.m4a
+*.log

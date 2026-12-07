@@ -17,7 +17,7 @@ export default function QuizResultsScreen() {
     difficulty,
     sessionLabel,
     lastSessionMetrics,
-    startNewSession,
+    retryLastSession,
     startAdaptiveDrillSession,
   } = useLearningStore();
 
@@ -41,7 +41,7 @@ export default function QuizResultsScreen() {
   const m = lastSessionMetrics;
 
   const handleRetry = () => {
-    startNewSession(difficulty, m.totalQuestions);
+    retryLastSession(answers);
     router.replace('/quiz/session');
   };
 

@@ -150,6 +150,22 @@ describe('Minimal Notifications UI, Consolidated Settings, Onboarding Skip & Hom
     expect(home.getByLabelText('Voice dictation or navigation command')).toBeTruthy();
   });
 
+  it('removes Notification Alerts card from HomeScreen while NotificationsView preserves alert history and controls', async () => {
+    const home = await render(<HomeScreen />);
+    expect(home.queryByText('Notification Alerts')).toBeNull();
+    expect(home.queryByText('Setup Info')).toBeNull();
+    expect(
+      home.queryByLabelText('Open Android notification tactile alerts and monitored apps')
+    ).toBeNull();
+
+    const notifications = await render(<NotificationsView showBack={false} />);
+    expect(notifications.getByText('Notifications')).toBeTruthy();
+    expect(notifications.getByText('Recent tactile alerts')).toBeTruthy();
+
+    const settings = await render(<SettingsView showBack={false} />);
+    expect(settings.getByText('Notification Alerts')).toBeTruthy();
+  });
+
   it('removes bottom tab bar top border and elevation shadow in standard and high-contrast modes', async () => {
     await render(<TabsLayout />);
     const normalTabStyle = (capturedTabsScreenOptions?.tabBarStyle ?? {}) as Record<string, unknown>;
@@ -243,7 +259,7 @@ describe('Minimal Notifications UI, Consolidated Settings, Onboarding Skip & Hom
     expect(settings.getByLabelText('Automatic Haptic Notifications')).toBeTruthy();
     expect(settings.getByLabelText('Emergency Alert Pass-Through')).toBeTruthy();
     expect(settings.getByLabelText('Choose monitored notification apps')).toBeTruthy();
-    expect(settings.getByText('Preferred Vibration Strength')).toBeTruthy();
+    expect(settings.getByText('Vibration Strength')).toBeTruthy();
     expect(settings.getByLabelText('Enable Quiet Hours')).toBeTruthy();
   });
 

@@ -429,17 +429,33 @@ export function generateCategoryDrillQuestions(
   categories: PatternCategory[],
   count = 6,
   difficulty: LearningDifficulty = 'intermediate',
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  priorityPatternIds?: string[]
 ): QuizQuestion[] {
-  const matching = shuffleArray(
-    OFFICIAL_PATTERNS.filter((p) => categories.includes(p.category)),
-    rng
-  );
-  const fallback = shuffleArray(
-    OFFICIAL_PATTERNS.filter((p) => !categories.includes(p.category)),
-    rng
-  );
-  const selected = [...matching, ...fallback].slice(0, Math.min(count, OFFICIAL_PATTERNS.length));
+  const categoryMatches = OFFICIAL_PATTERNS.filter((p) => categories.includes(p.category));
+  let matching: LibraryPattern[];
+
+  if (priorityPatternIds && priorityPatternIds.length > 0) {
+    const prioritySet = new Set(priorityPatternIds);
+    const prioritized = shuffleArray(
+      categoryMatches.filter((p) => prioritySet.has(p.id)),
+      rng
+    );
+    const remainingCategory = shuffleArray(
+      categoryMatches.filter((p) => !prioritySet.has(p.id)),
+      rng
+    );
+    matching = [...prioritized, ...remainingCategory];
+  } else {
+    matching = shuffleArray(categoryMatches, rng);
+  }
+
+  // Never dilute a focused category drill with unrelated categories once matches exist
+  const selected =
+    matching.length > 0
+      ? matching.slice(0, Math.min(count, matching.length))
+      : shuffleArray(OFFICIAL_PATTERNS, rng).slice(0, Math.min(count, OFFICIAL_PATTERNS.length));
+
   return selected.map((pattern, index) =>
     buildQuestionFromPattern(pattern, difficulty, index, 'cat', rng)
   );

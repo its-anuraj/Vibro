@@ -1,8 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AccessibilityInfo,
+  ActivityIndicator,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   Switch,
@@ -10,32 +9,36 @@ import {
   View,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import Constants from 'expo-constants';
+import { QueryClientContext } from '@tanstack/react-query';
+import { Href, useRouter } from 'expo-router';
+import { clearAllLocalUserData } from '@/database/repositories';
 import { AppHeader } from '@/components/ui/AppHeader';
-import { SecondaryButton, SectionHeader } from '@/components/ui/Buttons';
-import { Toast } from '@/components/ui/InteractiveControls';
+import { PrimaryButton, SecondaryButton } from '@/components/ui/Buttons';
+import { ConfirmationModal, Toast } from '@/components/ui/InteractiveControls';
 import { ScreenContainer } from '@/components/ui/ScreenContainer';
+import { TalkBackGuideModal } from '@/features/accessibility/TalkBackGuideModal';
 import {
   announceAccessibilityMessage,
-  buildInclusiveCapabilityReport,
   openSystemAccessibilityOrAppSettings,
 } from '@/features/accessibility/accessibilityService';
 import {
   ACCESSIBILITY_PROFILE_DEFS,
-  ACCESSIBILITY_PROFILES,
   AccessibilityProfile,
+  getAccessibleTheme,
   SPEECH_LANGUAGE_OPTIONS,
   SPEECH_RATE_OPTIONS,
   TEXT_SCALE_OPTIONS,
   TextScaleOption,
 } from '@/features/accessibility/profiles';
-import { TalkBackGuideModal } from '@/features/accessibility/TalkBackGuideModal';
 import { useScreenReaderStatus } from '@/features/accessibility/useScreenReaderStatus';
-import { encodeSemanticMeaning } from '@/features/haptics/engine/encoder';
-import { playHapticPattern } from '@/features/haptics/playback/coordinator';
+import { useAppAuth } from '@/features/auth/AuthContext';
+import { playStandardSignal } from '@/features/haptics/playback/coordinator';
+import { syncPreferencesToNativeListener } from '@/features/notifications/processor';
+import { useNetworkStatus } from '@/hooks/useNetworkStatus';
+import { isClerkConfigured, isSupabaseConfigured } from '@/schemas/env';
+import { synchronizeLocalWithCloud } from '@/services/sync/syncService';
 import {
-  getSupportedSpeechLanguages,
-  getVoiceRecognitionAvailability,
   replayLastSpeech,
   requestVoiceCommandPermission,
   speakAccessible,
@@ -48,1074 +51,1586 @@ import { useSpeechStore } from '@/store/speechStore';
 import { Colors } from '@/theme/tokens';
 import { PatternSpeed } from '@/types/haptics';
 
-const STRENGTH_OPTIONS = [
-  { label: 'Gentle', value: 0.5 },
-  { label: 'Balanced', value: 0.75 },
-  { label: 'Strong', value: 1.0 },
-] as const;
+type IconName = React.ComponentProps<typeof MaterialIcons>['name'];
+type StrengthLevel = 0.5 | 0.75 | 1.0;
 
-const SPEED_OPTIONS: { label: string; value: PatternSpeed }[] = [
-  { label: 'Slow', value: 'slow' },
-  { label: 'Normal', value: 'normal' },
-  { label: 'Fast', value: 'fast' },
+interface FeedbackState {
+  message: string;
+  tone: 'success' | 'info' | 'warning' | 'error';
+}
+
+const PRESET_OPTIONS: {
+  id: AccessibilityProfile;
+  label: string;
+  description: string;
+}[] = [
+  {
+    id: 'standard',
+    label: 'Default',
+    description: 'Balanced vibration, voice, and display.',
+  },
+  {
+    id: 'blind',
+    label: 'Screen Reader',
+    description: 'Spoken guidance, larger text, and stronger borders.',
+  },
+  {
+    id: 'deaf_hoh',
+    label: 'Deaf / HoH',
+    description: 'Stronger repeated vibrations without automatic speech.',
+  },
+  {
+    id: 'touch_first',
+    label: 'Touch-First',
+    description: 'Slower pulses, extra-large text, and fewer animations.',
+  },
 ];
 
-export function SettingsView({ showBack = true }: { showBack?: boolean }) {
+const TEXT_SCALE_LABELS: Record<TextScaleOption, string> = {
+  1.0: 'Normal',
+  1.15: 'Large',
+  1.3: 'Extra Large',
+};
+
+const STRENGTH_OPTIONS: { value: StrengthLevel; label: string }[] = [
+  { value: 0.5, label: 'Gentle' },
+  { value: 0.75, label: 'Medium' },
+  { value: 1.0, label: 'Strong' },
+];
+
+function resolveStrengthBucket(strength: number): StrengthLevel {
+  if (strength <= 0.62) return 0.5;
+  if (strength < 0.88) return 0.75;
+  return 1.0;
+}
+
+const SPEED_OPTIONS: { value: PatternSpeed; label: string }[] = [
+  { value: 'slow', label: 'Slow' },
+  { value: 'normal', label: 'Normal' },
+  { value: 'fast', label: 'Fast' },
+];
+
+const REPEAT_OPTIONS: { value: 1 | 2 | 3; label: string }[] = [
+  { value: 1, label: '1x' },
+  { value: 2, label: '2x' },
+  { value: 3, label: '3x' },
+];
+
+function formatHour(hour: number): string {
+  const normalized = ((hour % 24) + 24) % 24;
+  if (normalized === 0) return '12:00 AM';
+  if (normalized < 12) return `${normalized}:00 AM`;
+  if (normalized === 12) return '12:00 PM';
+  return `${normalized - 12}:00 PM`;
+}
+
+function resolveAppVersion(): string {
+  try {
+    return Constants?.expoConfig?.version ?? '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+}
+
+function getInitials(name: string | null | undefined, email: string | null | undefined): string {
+  const source = (name || email || 'Guest').trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
+function SectionHeading({
+  title,
+  textScale,
+  highContrastMode,
+}: {
+  title: string;
+  textScale: TextScaleOption;
+  highContrastMode: boolean;
+}) {
+  const theme = getAccessibleTheme(highContrastMode, textScale);
+  return (
+    <Text
+      accessibilityRole="header"
+      className="font-label-bold text-label-md uppercase tracking-wider text-on-surface-variant px-minimal"
+      style={{
+        fontSize: theme.scaleFont(12),
+        lineHeight: theme.scaleFont(16),
+        color: highContrastMode ? theme.primaryText : theme.secondaryText,
+      }}
+    >
+      {title}
+    </Text>
+  );
+}
+
+function SettingsCard({
+  children,
+  highContrastMode,
+  textScale,
+}: {
+  children: React.ReactNode;
+  highContrastMode: boolean;
+  textScale: TextScaleOption;
+}) {
+  const theme = getAccessibleTheme(highContrastMode, textScale);
+  return (
+    <View
+      className="bg-pure-white rounded-md border border-border overflow-hidden"
+      style={
+        highContrastMode
+          ? {
+              borderColor: theme.borderColor,
+              borderWidth: theme.borderWidth,
+            }
+          : undefined
+      }
+    >
+      {children}
+    </View>
+  );
+}
+
+function SettingsDivider({ highContrastMode }: { highContrastMode: boolean }) {
+  return (
+    <View
+      className="h-[1px] mx-standard"
+      style={{
+        backgroundColor: highContrastMode ? '#94A3B8' : '#E2EAE6',
+      }}
+    />
+  );
+}
+
+function SettingsToggleRow({
+  label,
+  subtitle,
+  value,
+  onValueChange,
+  accessibilityLabel,
+  textScale,
+  highContrastMode,
+  disabled = false,
+}: {
+  label: string;
+  subtitle?: string;
+  value: boolean;
+  onValueChange: (next: boolean) => void;
+  accessibilityLabel?: string;
+  textScale: TextScaleOption;
+  highContrastMode: boolean;
+  disabled?: boolean;
+}) {
+  const theme = getAccessibleTheme(highContrastMode, textScale);
+  return (
+    <View className={`px-standard py-compact flex-row items-center justify-between gap-compact ${disabled ? 'opacity-60' : ''}`}>
+      <View className="flex-1 gap-minimal">
+        <Text
+          className="font-label-bold text-label-lg text-on-surface"
+          style={{
+            fontSize: theme.scaleFont(15),
+            lineHeight: theme.scaleFont(21),
+            color: theme.primaryText,
+          }}
+        >
+          {label}
+        </Text>
+        {subtitle ? (
+          <Text
+            className="font-body text-body-sm text-on-surface-variant"
+            style={{
+              fontSize: theme.scaleFont(13),
+              lineHeight: theme.scaleFont(18),
+              color: theme.secondaryText,
+            }}
+          >
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+      <Switch
+        value={value}
+        onValueChange={onValueChange}
+        disabled={disabled}
+        accessibilityLabel={accessibilityLabel ?? label}
+        accessibilityState={{ checked: value, disabled }}
+        trackColor={{ false: '#CBD5E1', true: theme.primaryBg }}
+        thumbColor={Colors.pureWhite}
+      />
+    </View>
+  );
+}
+
+function SettingsNavigationRow({
+  icon,
+  label,
+  subtitle,
+  valueText,
+  onPress,
+  accessibilityLabel,
+  destructive = false,
+  textScale,
+  highContrastMode,
+  loading = false,
+}: {
+  icon: IconName;
+  label: string;
+  subtitle?: string;
+  valueText?: string;
+  onPress: () => void;
+  accessibilityLabel?: string;
+  destructive?: boolean;
+  textScale: TextScaleOption;
+  highContrastMode: boolean;
+  loading?: boolean;
+}) {
+  const theme = getAccessibleTheme(highContrastMode, textScale);
+  const iconColor = destructive ? Colors.error : theme.primaryBg;
+  const iconBg = destructive ? 'bg-soft-sky' : 'bg-pale-mint';
+
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={loading}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ disabled: loading, busy: loading }}
+      className="px-standard py-compact flex-row items-center justify-between gap-compact active:bg-pale-mint"
+    >
+      <View className="flex-row items-center gap-compact flex-1">
+        <View className={`w-9 h-9 rounded-full items-center justify-center shrink-0 ${iconBg}`}>
+          {loading ? (
+            <ActivityIndicator size="small" color={iconColor} />
+          ) : (
+            <MaterialIcons name={icon} size={18} color={iconColor} />
+          )}
+        </View>
+        <View className="flex-1 gap-minimal">
+          <Text
+            className={`font-label-bold text-label-lg ${destructive ? 'text-error' : 'text-on-surface'}`}
+            style={{
+              fontSize: theme.scaleFont(15),
+              lineHeight: theme.scaleFont(21),
+              color: destructive ? Colors.error : theme.primaryText,
+            }}
+          >
+            {label}
+          </Text>
+          {subtitle ? (
+            <Text
+              className="font-body text-body-sm text-on-surface-variant"
+              style={{
+                fontSize: theme.scaleFont(12.5),
+                lineHeight: theme.scaleFont(17),
+                color: theme.secondaryText,
+              }}
+            >
+              {subtitle}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+
+      <View className="flex-row items-center gap-minimal shrink-0">
+        {valueText ? (
+          <Text
+            className="font-label text-label-sm text-on-surface-variant"
+            style={{
+              fontSize: theme.scaleFont(12.5),
+              color: theme.secondaryText,
+            }}
+          >
+            {valueText}
+          </Text>
+        ) : null}
+        <MaterialIcons
+          name="chevron-right"
+          size={20}
+          color={destructive ? Colors.error : Colors.onSurfaceVariant}
+        />
+      </View>
+    </Pressable>
+  );
+}
+
+function SettingsChipRow<T extends string | number>({
+  label,
+  helperText,
+  options,
+  selectedValue,
+  onSelect,
+  accessibilityPrefix,
+  textScale,
+  highContrastMode,
+  disabled = false,
+}: {
+  label: string;
+  helperText?: string;
+  options: { value: T; label: string }[];
+  selectedValue: T;
+  onSelect: (value: T, optionLabel: string) => void;
+  accessibilityPrefix?: string;
+  textScale: TextScaleOption;
+  highContrastMode: boolean;
+  disabled?: boolean;
+}) {
+  const theme = getAccessibleTheme(highContrastMode, textScale);
+  return (
+    <View className={`px-standard py-compact gap-sm ${disabled ? 'opacity-60' : ''}`}>
+      <View className="gap-minimal">
+        <Text
+          className="font-label-bold text-label-lg text-on-surface"
+          style={{
+            fontSize: theme.scaleFont(15),
+            lineHeight: theme.scaleFont(20),
+            color: theme.primaryText,
+          }}
+        >
+          {label}
+        </Text>
+        {helperText ? (
+          <Text
+            className="font-body text-body-sm text-on-surface-variant"
+            style={{
+              fontSize: theme.scaleFont(12.5),
+              lineHeight: theme.scaleFont(17),
+              color: theme.secondaryText,
+            }}
+          >
+            {helperText}
+          </Text>
+        ) : null}
+      </View>
+
+      <View className="flex-row flex-wrap gap-sm">
+        {options.map((opt) => {
+          const active = opt.value === selectedValue;
+          const a11yLabel = accessibilityPrefix
+            ? `${accessibilityPrefix} ${opt.label}`
+            : `${label} ${opt.label}`;
+          return (
+            <Pressable
+              key={String(opt.value)}
+              disabled={disabled}
+              onPress={() => onSelect(opt.value, opt.label)}
+              accessibilityRole="button"
+              accessibilityLabel={a11yLabel}
+              accessibilityState={{ selected: active, disabled }}
+              className={`min-h-10 px-compact py-sm rounded-full border items-center justify-center ${
+                active
+                  ? 'bg-primary border-primary'
+                  : 'bg-pale-mint border-border active:bg-soft-mint'
+              }`}
+              style={
+                highContrastMode
+                  ? {
+                      borderColor: theme.borderColor,
+                      borderWidth: 2,
+                      backgroundColor: active ? theme.primaryBg : Colors.pureWhite,
+                    }
+                  : undefined
+              }
+            >
+              <Text
+                className={`font-label-bold text-label-md ${
+                  active ? 'text-on-primary' : 'text-on-surface'
+                }`}
+                style={{
+                  fontSize: theme.scaleFont(13),
+                  color: active ? Colors.onPrimary : theme.primaryText,
+                }}
+              >
+                {opt.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+export function SettingsView({ showBack = false }: { showBack?: boolean }) {
   const router = useRouter();
-  const screenReaderActive = useScreenReaderStatus();
-  const [guideOpen, setGuideOpen] = useState(false);
+  const queryClient = useContext(QueryClientContext);
+  const auth = useAppAuth();
+  const { isConnected } = useNetworkStatus();
+  const screenReaderEnabled = useScreenReaderStatus();
 
-  const {
-    vibrationEnabled,
-    vibrationStrength,
-    patternSpeed,
-    defaultRepetition,
-    quietHoursEnabled,
-    quietHoursStartHour,
-    quietHoursEndHour,
-    emergencyOverrideQuietHours,
-    soundFeedbackEnabled,
-    speechFeedbackEnabled,
-    autoSpeakImportant,
-    voiceInputEnabled,
-    speechRate,
-    speechLanguage,
-    reducedMotion,
-    hapticPreviewEnabled,
-    accessibilityProfile,
-    textScale,
-    highContrastMode,
-    updatePreferences,
-    applyAccessibilityProfile,
-  } = usePreferencesStore();
-
-  const capabilities = usePlaybackStore((s) => s.capabilities);
-  const lastAdaptationNote = usePlaybackStore((s) => s.lastAdaptationNote);
-  const speechStatus = useSpeechStore((s) => s.speechStatus);
-  const lastSpokenText = useSpeechStore((s) => s.lastSpokenText);
-  const speechError = useSpeechStore((s) => s.speechError);
-
-  const [supportedLanguages, setSupportedLanguages] = useState<string[]>([]);
-  const [micCheckMessage, setMicCheckMessage] = useState<string | null>(null);
-  const [micPermanentlyDenied, setMicPermanentlyDenied] = useState(false);
-  const [appPickerOpen, setAppPickerOpen] = useState(false);
+  const vibrationEnabled = usePreferencesStore((s) => s.vibrationEnabled);
+  const vibrationStrength = usePreferencesStore((s) => s.vibrationStrength);
+  const patternSpeed = usePreferencesStore((s) => s.patternSpeed);
+  const defaultRepetition = usePreferencesStore((s) => s.defaultRepetition);
+  const quietHoursEnabled = usePreferencesStore((s) => s.quietHoursEnabled);
+  const quietHoursStartHour = usePreferencesStore((s) => s.quietHoursStartHour);
+  const quietHoursEndHour = usePreferencesStore((s) => s.quietHoursEndHour);
+  const emergencyOverrideQuietHours = usePreferencesStore(
+    (s) => s.emergencyOverrideQuietHours
+  );
+  const soundFeedbackEnabled = usePreferencesStore((s) => s.soundFeedbackEnabled);
+  const speechFeedbackEnabled = usePreferencesStore((s) => s.speechFeedbackEnabled);
+  const autoSpeakImportant = usePreferencesStore((s) => s.autoSpeakImportant);
+  const voiceInputEnabled = usePreferencesStore((s) => s.voiceInputEnabled);
+  const speechRate = usePreferencesStore((s) => s.speechRate);
+  const speechLanguage = usePreferencesStore((s) => s.speechLanguage);
+  const reducedMotion = usePreferencesStore((s) => s.reducedMotion);
+  const hapticPreviewEnabled = usePreferencesStore((s) => s.hapticPreviewEnabled);
+  const accessibilityProfile = usePreferencesStore((s) => s.accessibilityProfile);
+  const textScale = usePreferencesStore((s) => s.textScale);
+  const highContrastMode = usePreferencesStore((s) => s.highContrastMode);
+  const updatePreferences = usePreferencesStore((s) => s.updatePreferences);
+  const applyAccessibilityProfile = usePreferencesStore((s) => s.applyAccessibilityProfile);
 
   const notificationStatus = useNotificationStore((s) => s.status);
   const installedApps = useNotificationStore((s) => s.installedApps);
   const loadingApps = useNotificationStore((s) => s.loadingApps);
-  const refreshNotificationStatus = useNotificationStore((s) => s.refreshStatus);
+  const refreshStatus = useNotificationStore((s) => s.refreshStatus);
   const loadInstalledApps = useNotificationStore((s) => s.loadInstalledApps);
   const toggleAppPackage = useNotificationStore((s) => s.toggleAppPackage);
+  const selectRecommendedApps = useNotificationStore((s) => s.selectRecommendedApps);
   const clearMonitoredApps = useNotificationStore((s) => s.clearMonitoredApps);
   const setMonitoringEnabled = useNotificationStore((s) => s.setMonitoringEnabled);
-  const setBackgroundHapticsEnabled = useNotificationStore((s) => s.setBackgroundHapticsEnabled);
+  const setBackgroundHapticsEnabled = useNotificationStore(
+    (s) => s.setBackgroundHapticsEnabled
+  );
   const setEmergencyPassThrough = useNotificationStore((s) => s.setEmergencyPassThrough);
   const openAccessSettings = useNotificationStore((s) => s.openAccessSettings);
   const openBatterySettings = useNotificationStore((s) => s.openBatterySettings);
   const rebindService = useNotificationStore((s) => s.rebindService);
 
-  const voiceAvailability = getVoiceRecognitionAvailability();
-  const capabilityReport = buildInclusiveCapabilityReport({
-    capabilities,
-    voiceAvailability,
-    screenReaderActive,
-  });
+  const capabilities = usePlaybackStore((s) => s.capabilities);
+  const speechStatus = useSpeechStore((s) => s.speechStatus);
+  const lastSpokenText = useSpeechStore((s) => s.lastSpokenText);
+  const speechError = useSpeechStore((s) => s.speechError);
+
+  const [appsModalVisible, setAppsModalVisible] = useState(false);
+  const [guideVisible, setGuideVisible] = useState(false);
+  const [resetModalVisible, setResetModalVisible] = useState(false);
+  const [clearDataModalVisible, setClearDataModalVisible] = useState(false);
+  const [syncingBackup, setSyncingBackup] = useState(false);
+  const [clearingData, setClearingData] = useState(false);
+  const [feedback, setFeedback] = useState<FeedbackState | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const a11yTheme = getAccessibleTheme(highContrastMode, textScale);
+  const appVersion = useMemo(() => resolveAppVersion(), []);
+  const clerkEnabled = isClerkConfigured();
+  const supabaseEnabled = isSupabaseConfigured();
+
+  const showToast = (message: string, tone: FeedbackState['tone'] = 'success') => {
+    setFeedback({ message, tone });
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setFeedback(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  };
 
   useEffect(() => {
-    let cancelled = false;
-    void refreshNotificationStatus();
-    void getSupportedSpeechLanguages().then((langs) => {
-      if (!cancelled) {
-        setSupportedLanguages(langs);
-      }
-    });
+    void refreshStatus();
     return () => {
-      cancelled = true;
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      void stopSpeech({ ownerId: 'settings-voice-test' });
     };
-  }, [refreshNotificationStatus]);
+  }, [refreshStatus]);
 
-  const handleOpenAppPicker = async () => {
-    setAppPickerOpen(true);
-    await loadInstalledApps();
-  };
+  const activePresetOption =
+    PRESET_OPTIONS.find((item) => item.id === accessibilityProfile) ?? PRESET_OPTIONS[0];
+  const presetDescription = activePresetOption.description;
 
-  const automaticHapticEnabled =
+  const isBackgroundAlertsEnabled =
     notificationStatus.monitoringEnabled && notificationStatus.backgroundHapticsEnabled;
+  const monitoredCount = notificationStatus.monitoredPackages.length;
 
-  const handleToggleAutomaticNotifications = async (enabled: boolean) => {
-    await setMonitoringEnabled(enabled);
-    await setBackgroundHapticsEnabled(enabled);
+  const notificationAccessMeta = useMemo(() => {
+    if (!notificationStatus.supported) {
+      return {
+        label: 'Android App',
+        toneBg: 'bg-soft-sky',
+        toneText: 'text-on-soft-sky',
+        summary:
+          'Enable Vibro under Android Notification Access so alerts vibrate even when Vibro is closed.',
+      };
+    }
+    if (notificationStatus.permissionGranted && notificationStatus.serviceConnected) {
+      return {
+        label: 'Connected',
+        toneBg: 'bg-soft-mint',
+        toneText: 'text-on-soft-mint',
+        summary: 'Vibro can gently vibrate for chosen notifications even when minimized.',
+      };
+    }
+    if (notificationStatus.permissionGranted && !notificationStatus.serviceConnected) {
+      return {
+        label: 'Paused',
+        toneBg: 'bg-pale-mint',
+        toneText: 'text-on-surface',
+        summary: 'Notification access is granted. Tap Reconnect if alerts pause after updates.',
+      };
+    }
+    return {
+      label: 'Needs Access',
+      toneBg: 'bg-soft-sky',
+      toneText: 'text-on-soft-sky',
+      summary:
+        'Enable Vibro under Android Notification Access so you feel alerts even when Vibro is closed.',
+    };
+  }, [
+    notificationStatus.permissionGranted,
+    notificationStatus.serviceConnected,
+    notificationStatus.supported,
+  ]);
+
+  const capabilityNote = useMemo(() => {
+    if (!capabilities) return undefined;
+    if (!capabilities.hasVibrator) {
+      return "This device doesn't have a built-in vibration motor.";
+    }
+    if (!capabilities.hasAmplitudeControl && vibrationStrength < 1.0) {
+      return 'Your device adjusts strength using pulse length instead of motor power.';
+    }
+    return undefined;
+  }, [capabilities, vibrationStrength]);
+
+  const handleSelectPreset = async (profileId: AccessibilityProfile, label: string) => {
+    await applyAccessibilityProfile(profileId);
+    await syncPreferencesToNativeListener();
+    showToast(`Applied ${label} preset.`, 'info');
+    if (ACCESSIBILITY_PROFILE_DEFS[profileId].preset.speechFeedbackEnabled) {
+      announceAccessibilityMessage(`${label} mode active.`);
+    }
   };
 
-  const handleRepeatOrTestSpeech = async () => {
-    if (lastSpokenText) {
-      await replayLastSpeech({ ownerId: 'screen_settings' });
-    } else {
-      await speakAccessible(
-        'Vibro spoken accessibility feedback is working at your selected speech speed.',
-        {
-          id: 'settings_sample_tts',
-          ownerId: 'screen_settings',
-          force: true,
-        }
-      );
+  const handleVibrationToggle = async (next: boolean) => {
+    await updatePreferences({ vibrationEnabled: next });
+    await syncPreferencesToNativeListener();
+    showToast(next ? 'Vibration turned on.' : 'Vibration paused.', 'info');
+  };
+
+  const handleTestVibration = async () => {
+    if (!vibrationEnabled) {
+      showToast('Turn on Vibration above to test a pattern.', 'warning');
+      return;
     }
+    const played = await playStandardSignal('CONFIRMATION', {
+      source: 'user',
+      ownerId: 'settings-haptic-test',
+    });
+    if (played) {
+      showToast('Played a short test vibration.', 'success');
+    } else {
+      showToast('Could not play vibration on this device.', 'warning');
+    }
+  };
+
+  const handleVoiceAction = async () => {
+    if (lastSpokenText) {
+      const ok = await replayLastSpeech({ ownerId: 'settings-voice-test' });
+      showToast(ok ? 'Repeating last spoken phrase.' : 'Could not start speech.', ok ? 'info' : 'warning');
+      return;
+    }
+    const ok = await speakAccessible('Voice feedback is working at your chosen speed and language.', {
+      id: 'settings-voice-sample',
+      ownerId: 'settings-voice-test',
+      force: true,
+      bypassDedup: true,
+    });
+    showToast(ok ? 'Playing sample voice message.' : 'Could not start speech.', ok ? 'info' : 'warning');
   };
 
   const handleCheckMicPermission = async () => {
-    const outcome = await requestVoiceCommandPermission();
-    setMicPermanentlyDenied(outcome.status === 'permanently_denied');
-    if (outcome.granted) {
-      setMicCheckMessage('Microphone permission granted. Push-to-talk voice controls are ready.');
-      announceAccessibilityMessage('Microphone permission granted.');
+    const result = await requestVoiceCommandPermission();
+    if (result.granted) {
+      showToast('Microphone permission granted.', 'success');
     } else {
-      setMicCheckMessage(
-        outcome.message ?? 'Microphone permission was not granted. Typed input remains available.'
-      );
-      announceAccessibilityMessage(
-        outcome.message ?? 'Microphone permission denied.'
+      showToast(
+        result.message ?? 'Allow microphone access in phone settings to use voice input.',
+        'warning'
       );
     }
   };
 
-  const handleSelectProfile = async (profileId: AccessibilityProfile) => {
-    await applyAccessibilityProfile(profileId);
-    const def = ACCESSIBILITY_PROFILE_DEFS[profileId];
-    const msg = `${def.title} activated. ${def.description}`;
-    AccessibilityInfo.announceForAccessibility?.(msg);
-    if (def.preset.speechFeedbackEnabled) {
-      void speakAccessible(msg, { force: true });
+  const handleOpenAppsPicker = async () => {
+    setAppsModalVisible(true);
+    await loadInstalledApps();
+  };
+
+  const handleAccountNavigation = () => {
+    if (!auth.isSignedIn && clerkEnabled) {
+      router.push('/auth/sign-in');
+      return;
+    }
+    if (auth.isSignedIn && clerkEnabled) {
+      router.push('/profile/account');
+      return;
+    }
+    router.push('/profile');
+  };
+
+  const handleSyncBackup = async () => {
+    if (!auth.isSignedIn) {
+      if (clerkEnabled) {
+        router.push('/auth/sign-in');
+      } else {
+        showToast('Sign in to back up data to the cloud.', 'info');
+      }
+      return;
+    }
+    if (!isConnected) {
+      showToast("You're offline. Connect to the internet to back up.", 'warning');
+      return;
+    }
+
+    setSyncingBackup(true);
+    try {
+      const report = await synchronizeLocalWithCloud({
+        getToken: auth.getToken,
+        profile: {
+          displayName: auth.displayName,
+          email: auth.email,
+          avatarUrl: null,
+        },
+      });
+      if (report.status === 'synced') {
+        await queryClient?.invalidateQueries();
+        showToast('Preferences and history backed up.', 'success');
+      } else {
+        showToast(report.message, report.status === 'error' ? 'error' : 'info');
+      }
+    } catch {
+      showToast('Could not finish cloud backup right now.', 'error');
+    } finally {
+      setSyncingBackup(false);
     }
   };
 
-  const handlePreviewTest = async () => {
-    const sample = encodeSemanticMeaning({
-      eventType: 'notification',
-      direction: 'none',
-      urgency: 'normal',
-      distance: 'unknown',
+  const handleConfirmResetDefaults = async () => {
+    setResetModalVisible(false);
+    await updatePreferences({
+      vibrationEnabled: true,
+      vibrationStrength: 1.0,
+      patternSpeed: 'normal',
+      defaultRepetition: 1,
+      quietHoursEnabled: false,
+      quietHoursStartHour: 22,
+      quietHoursEndHour: 7,
+      emergencyOverrideQuietHours: true,
+      soundFeedbackEnabled: false,
+      speechFeedbackEnabled: true,
+      autoSpeakImportant: true,
+      voiceInputEnabled: true,
+      speechRate: 1.0,
+      speechLanguage: 'auto',
+      reducedMotion: false,
+      hapticPreviewEnabled: true,
+      accessibilityProfile: 'standard',
+      textScale: 1.0,
+      highContrastMode: false,
     });
-    await playHapticPattern(sample, {
-      ownerId: 'screen_settings',
-      source: 'user',
-    });
+    await syncPreferencesToNativeListener();
+    showToast('Settings restored to defaults.', 'success');
   };
+
+  const handleConfirmClearDeviceData = async () => {
+    setClearDataModalVisible(false);
+    setClearingData(true);
+    try {
+      await clearAllLocalUserData();
+      await queryClient?.invalidateQueries();
+      showToast('Saved device history and patterns cleared.', 'success');
+    } catch {
+      showToast('Could not clear device data cleanly.', 'error');
+    } finally {
+      setClearingData(false);
+    }
+  };
+
+  const accountTitle = auth.isSignedIn
+    ? auth.displayName || auth.email || 'Signed-in Account'
+    : 'Guest Mode';
+  const accountSubtitle = auth.isSignedIn
+    ? auth.email ?? 'Synced with your Vibro account'
+    : clerkEnabled
+      ? 'Sign in to back up settings and saved history'
+      : 'Everything is stored privately on this phone';
+
+  const accountActionText = auth.isSignedIn ? 'Manage' : clerkEnabled ? 'Sign In' : 'Profile';
 
   return (
-    <ScreenContainer bottomInsetPad={showBack ? 40 : 96}>
+    <ScreenContainer>
       <AppHeader
-        title="Settings & Accessibility"
-        subtitle="Tailor touch, contrast, and speech"
+        title="Settings"
+        subtitle="Personalize how Vibro looks, sounds, and feels."
         showBack={showBack}
-        singleLineTitle
-        badgeText={ACCESSIBILITY_PROFILE_DEFS[accessibilityProfile].shortTitle}
-        badgeTone="mint"
+        badgeText={activePresetOption.label}
       />
 
-      <View className="px-section gap-standard">
-        {/* Accessibility Profile Hub */}
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
-          <SectionHeader
-            title="Accessibility Profile"
-            actionLabel={screenReaderActive ? 'TalkBack On' : 'TalkBack Guide'}
-            onAction={() => setGuideOpen(true)}
+      <View className="px-section gap-standard pb-section">
+        {feedback ? <Toast message={feedback.message} tone={feedback.tone} /> : null}
+
+        {/* 1. Account & Backup */}
+        <View className="gap-sm">
+          <SectionHeading
+            title="Account & Backup"
+            textScale={textScale}
+            highContrastMode={highContrastMode}
           />
-          <Text className="font-body text-body-sm text-on-surface-variant">
-            Choose a preset tuned for your sensory preferences, then fine-tune any slider below.
-          </Text>
-
-          <View className="gap-sm">
-            {ACCESSIBILITY_PROFILES.map((id) => {
-              const def = ACCESSIBILITY_PROFILE_DEFS[id];
-              const selected = accessibilityProfile === id;
-              return (
-                <Pressable
-                  key={id}
-                  onPress={() => void handleSelectProfile(id)}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: selected }}
-                  accessibilityLabel={`${def.title}. ${def.description}`}
-                  className={`min-h-12 px-compact py-sm rounded-input border flex-row items-center gap-compact ${
-                    selected
-                      ? 'bg-pale-mint border-primary'
-                      : 'bg-surface border-border active:bg-pale-mint'
-                  }`}
-                >
-                  <View
-                    className={`w-10 h-10 rounded-sm items-center justify-center ${
-                      selected ? 'bg-primary' : 'bg-soft-mint'
-                    }`}
-                  >
-                    <MaterialIcons
-                      name={def.icon}
-                      size={20}
-                      color={selected ? Colors.onPrimary : Colors.primary}
-                    />
-                  </View>
-                  <View className="flex-1 gap-minimal">
-                    <Text className="font-label-bold text-label-md text-on-surface">
-                      {def.title}
+          <SettingsCard highContrastMode={highContrastMode} textScale={textScale}>
+            <Pressable
+              onPress={handleAccountNavigation}
+              accessibilityRole="button"
+              accessibilityLabel={`Account settings for ${accountTitle}`}
+              className="px-standard py-compact flex-row items-center justify-between gap-compact active:bg-pale-mint"
+            >
+              <View className="flex-row items-center gap-compact flex-1">
+                <View className="w-11 h-11 rounded-full bg-soft-mint items-center justify-center shrink-0">
+                  {auth.isSignedIn ? (
+                    <Text className="font-headline text-label-lg text-primary">
+                      {getInitials(auth.displayName, auth.email)}
                     </Text>
-                    <Text className="font-body text-body-sm text-on-surface-variant">
-                      {def.description}
-                    </Text>
-                  </View>
-                  <MaterialIcons
-                    name={selected ? 'radio-button-checked' : 'radio-button-unchecked'}
-                    size={22}
-                    color={selected ? Colors.primary : Colors.onSurfaceVariant}
-                  />
-                </Pressable>
-              );
-            })}
-          </View>
-
-          <SecondaryButton
-            label="Open TalkBack & Tactile Guide"
-            icon="help-outline"
-            tone="mint"
-            compact
-            onPress={() => setGuideOpen(true)}
-          />
-        </View>
-
-        {/* Display, Text Scale & Spoken Output */}
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-standard">
-          <SectionHeader title="Display & Spoken Feedback" />
-
-          <View className="gap-sm">
-            <Text className="font-label-bold text-label-md text-on-surface">
-              Text Size Scale
-            </Text>
-            <View className="flex-row gap-sm" accessibilityRole="radiogroup">
-              {TEXT_SCALE_OPTIONS.map((scale: TextScaleOption) => {
-                const active = textScale === scale;
-                const label =
-                  scale === 1.0 ? 'Standard (1.0x)' : scale === 1.15 ? 'Large (1.15x)' : 'XL (1.3x)';
-                return (
-                  <Pressable
-                    key={scale}
-                    onPress={() => void updatePreferences({ textScale: scale })}
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked: active }}
-                    accessibilityLabel={label}
-                    className={`flex-1 min-h-11 px-sm py-sm rounded-input border items-center justify-center ${
-                      active
-                        ? 'bg-primary border-primary'
-                        : 'bg-surface border-border active:bg-pale-mint'
-                    }`}
-                  >
-                    <Text
-                      className={`font-label-bold text-label-sm ${
-                        active ? 'text-on-primary' : 'text-on-surface-variant'
-                      }`}
-                    >
-                      {scale === 1.0 ? '1.0x' : scale === 1.15 ? '1.15x' : '1.3x'}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-
-          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-lg text-on-surface">
-                High Contrast Borders & Text
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Strengthens outlines and darkens key labels for low-vision clarity.
-              </Text>
-            </View>
-            <Switch
-              value={highContrastMode}
-              accessibilityLabel="High Contrast Borders and Text"
-              onValueChange={(val) => {
-                void updatePreferences({ highContrastMode: val });
-                AccessibilityInfo.announceForAccessibility?.(
-                  val ? 'High contrast mode enabled.' : 'Standard contrast mode restored.'
-                );
-              }}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={highContrastMode ? Colors.primary : Colors.pureWhite}
-            />
-          </View>
-
-          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-lg text-on-surface">
-                Spoken Accessibility Feedback (TTS)
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Speak alert fallbacks and quiz answer explanations via expo-speech.
-              </Text>
-            </View>
-            <Switch
-              value={speechFeedbackEnabled}
-              accessibilityLabel="Spoken Accessibility Feedback"
-              onValueChange={(val) => void updatePreferences({ speechFeedbackEnabled: val })}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={speechFeedbackEnabled ? Colors.primary : Colors.pureWhite}
-            />
-          </View>
-        </View>
-
-        {/* Audio, Speech & Voice Accessibility */}
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-standard">
-          <SectionHeader title="Voice, Speech & Sensory Controls" />
-
-          <View className="flex-row items-center justify-between gap-compact">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-lg text-on-surface">
-                Auto-Speak Meanings & Errors
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Automatically read detected meanings, validation notices, and quiz explanations aloud.
-              </Text>
-            </View>
-            <Switch
-              value={autoSpeakImportant}
-              accessibilityLabel="Auto-Speak Meanings and Errors"
-              onValueChange={(val) => {
-                void updatePreferences({ autoSpeakImportant: val });
-                announceAccessibilityMessage(
-                  val ? 'Auto-speak important updates enabled.' : 'Auto-speak disabled.'
-                );
-              }}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={autoSpeakImportant ? Colors.primary : Colors.pureWhite}
-            />
-          </View>
-
-          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-lg text-on-surface">
-                Voice Input (Push-to-Talk Mic)
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Dictate messages on Create and speak safe commands in Learn and History.
-              </Text>
-            </View>
-            <Switch
-              value={voiceInputEnabled}
-              accessibilityLabel="Enable Voice Input Microphone"
-              onValueChange={(val) => {
-                void updatePreferences({ voiceInputEnabled: val });
-                announceAccessibilityMessage(
-                  val ? 'Voice input enabled.' : 'Voice input disabled.'
-                );
-              }}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={voiceInputEnabled ? Colors.primary : Colors.pureWhite}
-            />
-          </View>
-
-          <View className="gap-sm pt-sm border-t border-border">
-            <Text className="font-label-bold text-label-md text-on-surface">
-              Speech Rate
-            </Text>
-            <View className="flex-row gap-sm" accessibilityRole="radiogroup">
-              {SPEECH_RATE_OPTIONS.map((opt) => {
-                const active = Math.abs(speechRate - opt.value) < 0.05;
-                return (
-                  <Pressable
-                    key={opt.label}
-                    onPress={() => void updatePreferences({ speechRate: opt.value })}
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked: active }}
-                    accessibilityLabel={`Speech speed ${opt.label}`}
-                    className={`flex-1 min-h-11 rounded-input border items-center justify-center ${
-                      active
-                        ? 'bg-primary border-primary'
-                        : 'bg-surface border-border active:bg-pale-mint'
-                    }`}
-                  >
-                    <Text
-                      className={`font-label-bold text-label-sm ${
-                        active ? 'text-on-primary' : 'text-on-surface-variant'
-                      }`}
-                    >
-                      {opt.label} ({opt.value}x)
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-
-          <View className="gap-sm pt-sm border-t border-border">
-            <Text className="font-label-bold text-label-md text-on-surface">
-              Speech & Recognition Language
-            </Text>
-            <View className="flex-row flex-wrap gap-sm" accessibilityRole="radiogroup">
-              {SPEECH_LANGUAGE_OPTIONS.map((opt) => {
-                const active = speechLanguage === opt.value;
-                return (
-                  <Pressable
-                    key={opt.value}
-                    onPress={() => void updatePreferences({ speechLanguage: opt.value })}
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked: active }}
-                    accessibilityLabel={`Language ${opt.label}`}
-                    className={`min-w-[28%] flex-1 min-h-11 px-compact rounded-input border items-center justify-center ${
-                      active
-                        ? 'bg-primary border-primary'
-                        : 'bg-surface border-border active:bg-pale-mint'
-                    }`}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      className={`font-label-bold text-label-sm ${
-                        active ? 'text-on-primary' : 'text-on-surface-variant'
-                      }`}
-                    >
-                      {opt.value === 'auto' ? 'Auto (IN)' : opt.value}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            {supportedLanguages.length > 0 ? (
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Device TTS languages detected: {supportedLanguages.slice(0, 6).join(', ')}
-                {supportedLanguages.length > 6 ? ` (+${supportedLanguages.length - 6} more)` : ''}
-              </Text>
-            ) : (
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Fallback device voice is used automatically if an offline language pack is absent.
-              </Text>
-            )}
-          </View>
-
-          <View className="gap-sm pt-sm border-t border-border">
-            <Text className="font-label-bold text-label-md text-on-surface">
-              Audio Playback & Mic Controls
-            </Text>
-            <View className="flex-row gap-sm">
-              <View className="flex-1">
-                <SecondaryButton
-                  label={lastSpokenText ? 'Repeat Last' : 'Test Speech'}
-                  icon="replay"
-                  tone="mint"
-                  compact
-                  onPress={() => void handleRepeatOrTestSpeech()}
-                />
-              </View>
-              <View className="flex-1">
-                <SecondaryButton
-                  label="Stop Speech"
-                  icon="stop-circle"
-                  tone="default"
-                  compact
-                  disabled={speechStatus !== 'playing' && speechStatus !== 'paused'}
-                  onPress={() => void stopSpeech()}
-                />
-              </View>
-            </View>
-
-            <SecondaryButton
-              label="Check Microphone Permission"
-              icon="mic"
-              tone="mint"
-              compact
-              onPress={() => void handleCheckMicPermission()}
-            />
-
-            {micCheckMessage ? (
-              <Toast
-                message={micCheckMessage}
-                tone={micPermanentlyDenied ? 'warning' : 'info'}
-              />
-            ) : null}
-
-            {micPermanentlyDenied ? (
-              <SecondaryButton
-                label="Open App Settings"
-                icon="settings"
-                tone="default"
-                compact
-                onPress={() => void openSystemAccessibilityOrAppSettings()}
-              />
-            ) : null}
-
-            {speechError ? <Toast message={speechError} tone="warning" /> : null}
-          </View>
-
-          <View className="gap-sm pt-sm border-t border-border">
-            <Text className="font-label-bold text-label-md text-on-surface">
-              Honest Device Capability Status
-            </Text>
-            <Text className="font-body text-body-sm text-on-surface-variant">
-              Screen Reader: {capabilityReport.screenReaderLabel} · Vibration:{' '}
-              {capabilityReport.tactileReady ? 'Ready' : 'Visual Fallback'} · Voice Input:{' '}
-              {capabilityReport.voiceInputReady ? 'Available' : 'Unavailable in Runtime'}
-            </Text>
-            {capabilityReport.honestHardwareNotes.map((note) => (
-              <Text key={note} className="font-body text-body-sm text-on-surface-variant">
-                • {note}
-              </Text>
-            ))}
-          </View>
-        </View>
-
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-standard">
-          <View className="flex-row items-center justify-between gap-compact">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-lg text-on-surface">
-                Enable Vibration Playback
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Turn off to use visual pulse timelines silently without vibrating.
-              </Text>
-            </View>
-            <Switch
-              value={vibrationEnabled}
-              onValueChange={(val) => updatePreferences({ vibrationEnabled: val })}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={vibrationEnabled ? Colors.primary : Colors.pureWhite}
-            />
-          </View>
-
-          <View className="gap-sm pt-sm border-t border-border">
-            <Text className="font-label-bold text-label-md text-on-surface">
-              Preferred Vibration Strength
-            </Text>
-            <Text className="font-body text-body-sm text-on-surface-variant">
-              {capabilities?.hasAmplitudeControl
-                ? 'Supported by this device motor (scales pulse amplitude within hardware limits).'
-                : 'Your device uses timing-based vibration; amplitude scaling has limited effect.'}
-            </Text>
-            <View className="flex-row gap-sm">
-              {STRENGTH_OPTIONS.map((opt) => {
-                const active = Math.abs(vibrationStrength - opt.value) < 0.08;
-                return (
-                  <Pressable
-                    key={opt.label}
-                    onPress={() => updatePreferences({ vibrationStrength: opt.value })}
-                    className={`flex-1 min-h-11 rounded-input border items-center justify-center ${
-                      active
-                        ? 'bg-primary border-primary'
-                        : 'bg-surface border-border active:bg-pale-mint'
-                    }`}
-                  >
-                    <Text
-                      className={`font-label-bold text-label-md ${
-                        active ? 'text-on-primary' : 'text-on-surface-variant'
-                      }`}
-                    >
-                      {opt.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <SecondaryButton
-              label="Test Current Feel"
-              icon="vibration"
-              tone="mint"
-              compact
-              onPress={handlePreviewTest}
-            />
-
-            {lastAdaptationNote ? <Toast message={lastAdaptationNote} tone="info" /> : null}
-          </View>
-
-          <View className="gap-sm pt-sm border-t border-border">
-            <Text className="font-label-bold text-label-md text-on-surface">
-              Pattern Speed
-            </Text>
-            <Text className="font-body text-body-sm text-on-surface-variant">
-              Slow down vibrations for easier recognition or speed up quick cues.
-            </Text>
-            <View className="flex-row gap-sm" accessibilityRole="radiogroup">
-              {SPEED_OPTIONS.map((opt) => {
-                const active = patternSpeed === opt.value;
-                return (
-                  <Pressable
-                    key={opt.value}
-                    onPress={() => updatePreferences({ patternSpeed: opt.value })}
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked: active }}
-                    className={`flex-1 min-h-11 rounded-input border items-center justify-center ${
-                      active
-                        ? 'bg-primary border-primary'
-                        : 'bg-surface border-border active:bg-pale-mint'
-                    }`}
-                  >
-                    <Text
-                      className={`font-label-bold text-label-md ${
-                        active ? 'text-on-primary' : 'text-on-surface-variant'
-                      }`}
-                    >
-                      {opt.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-
-          <View className="gap-sm pt-sm border-t border-border">
-            <Text className="font-label-bold text-label-md text-on-surface">
-              Pattern Repetition
-            </Text>
-            <View className="flex-row gap-sm" accessibilityRole="radiogroup">
-              {([1, 2, 3] as const).map((rep) => {
-                const active = defaultRepetition === rep;
-                return (
-                  <Pressable
-                    key={rep}
-                    onPress={() => updatePreferences({ defaultRepetition: rep })}
-                    accessibilityRole="radio"
-                    accessibilityLabel={`Repeat ${rep} ${rep === 1 ? 'time' : 'times'}`}
-                    accessibilityState={{ checked: active }}
-                    className={`flex-1 min-h-11 rounded-input border items-center justify-center ${
-                      active
-                        ? 'bg-primary border-primary'
-                        : 'bg-surface border-border active:bg-pale-mint'
-                    }`}
-                  >
-                    <Text
-                      className={`font-label-bold text-label-md ${
-                        active ? 'text-on-primary' : 'text-on-surface-variant'
-                      }`}
-                      style={{ fontVariant: ['tabular-nums'] }}
-                    >
-                      {rep}x
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-        </View>
-
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-standard">
-          <View className="flex-row items-center justify-between gap-compact">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-lg text-on-surface">
-                Quiet Hours ({String(quietHoursStartHour).padStart(2, '0')}:00 –{' '}
-                {String(quietHoursEndHour).padStart(2, '0')}:00)
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Silence routine notification vibrations overnight while keeping manual practice active.
-              </Text>
-            </View>
-            <Switch
-              value={quietHoursEnabled}
-              accessibilityLabel="Enable Quiet Hours"
-              onValueChange={(val) => updatePreferences({ quietHoursEnabled: val })}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={quietHoursEnabled ? Colors.primary : Colors.pureWhite}
-            />
-          </View>
-
-          {quietHoursEnabled ? (
-            <>
-              <View className="flex-row gap-compact pt-sm border-t border-border">
-                <View className="flex-1 gap-minimal">
-                  <Text className="font-label text-label-sm text-on-surface-variant">
-                    Start Hour
-                  </Text>
-                  <View className="flex-row items-center gap-xs">
-                    <Pressable
-                      onPress={() =>
-                        updatePreferences({ quietHoursStartHour: (quietHoursStartHour + 23) % 24 })
-                      }
-                      accessibilityRole="button"
-                      accessibilityLabel="Decrease Quiet Hours start hour"
-                      className="w-10 h-10 rounded-input border border-border bg-surface items-center justify-center"
-                    >
-                      <Text className="font-label-bold text-label-md text-on-surface">-</Text>
-                    </Pressable>
-                    <Text
-                      className="font-label-bold text-label-md text-on-surface flex-1 text-center"
-                      style={{ fontVariant: ['tabular-nums'] }}
-                    >
-                      {String(quietHoursStartHour).padStart(2, '0')}:00
-                    </Text>
-                    <Pressable
-                      onPress={() =>
-                        updatePreferences({ quietHoursStartHour: (quietHoursStartHour + 1) % 24 })
-                      }
-                      accessibilityRole="button"
-                      accessibilityLabel="Increase Quiet Hours start hour"
-                      className="w-10 h-10 rounded-input border border-border bg-surface items-center justify-center"
-                    >
-                      <Text className="font-label-bold text-label-md text-on-surface">+</Text>
-                    </Pressable>
-                  </View>
+                  ) : (
+                    <MaterialIcons name="person-outline" size={22} color={a11yTheme.primaryBg} />
+                  )}
                 </View>
-
                 <View className="flex-1 gap-minimal">
-                  <Text className="font-label text-label-sm text-on-surface-variant">
-                    End Hour
+                  <Text
+                    className="font-label-bold text-label-lg text-on-surface"
+                    style={{
+                      fontSize: a11yTheme.scaleFont(15),
+                      color: a11yTheme.primaryText,
+                    }}
+                  >
+                    {accountTitle}
                   </Text>
-                  <View className="flex-row items-center gap-xs">
-                    <Pressable
-                      onPress={() =>
-                        updatePreferences({ quietHoursEndHour: (quietHoursEndHour + 23) % 24 })
-                      }
-                      accessibilityRole="button"
-                      accessibilityLabel="Decrease Quiet Hours end hour"
-                      className="w-10 h-10 rounded-input border border-border bg-surface items-center justify-center"
-                    >
-                      <Text className="font-label-bold text-label-md text-on-surface">-</Text>
-                    </Pressable>
-                    <Text
-                      className="font-label-bold text-label-md text-on-surface flex-1 text-center"
-                      style={{ fontVariant: ['tabular-nums'] }}
-                    >
-                      {String(quietHoursEndHour).padStart(2, '0')}:00
-                    </Text>
-                    <Pressable
-                      onPress={() =>
-                        updatePreferences({ quietHoursEndHour: (quietHoursEndHour + 1) % 24 })
-                      }
-                      accessibilityRole="button"
-                      accessibilityLabel="Increase Quiet Hours end hour"
-                      className="w-10 h-10 rounded-input border border-border bg-surface items-center justify-center"
-                    >
-                      <Text className="font-label-bold text-label-md text-on-surface">+</Text>
-                    </Pressable>
-                  </View>
+                  <Text
+                    className="font-body text-body-sm text-on-surface-variant"
+                    style={{
+                      fontSize: a11yTheme.scaleFont(12.5),
+                      color: a11yTheme.secondaryText,
+                    }}
+                  >
+                    {accountSubtitle}
+                  </Text>
                 </View>
               </View>
-
-              <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-                <View className="flex-1 gap-minimal">
-                  <Text className="font-label-bold text-label-md text-on-surface">
-                    Allow Emergency Alerts During Quiet Hours
-                  </Text>
-                  <Text className="font-body text-body-sm text-on-surface-variant">
-                    Critical safety alerts still vibrate even while Quiet Hours are on.
-                  </Text>
-                </View>
-                <Switch
-                  value={emergencyOverrideQuietHours}
-                  accessibilityLabel="Allow Emergency Alerts During Quiet Hours"
-                  onValueChange={(val) => updatePreferences({ emergencyOverrideQuietHours: val })}
-                  trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-                  thumbColor={emergencyOverrideQuietHours ? Colors.primary : Colors.pureWhite}
-                />
-              </View>
-            </>
-          ) : null}
-        </View>
-
-        {/* Notification Access & Playback Preferences */}
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-standard">
-          <SectionHeader title="Notification Alerts" />
-
-          <View className="gap-sm">
-            <View className="flex-row items-center justify-between gap-compact">
-              <Text className="font-label-bold text-label-md text-on-surface">
-                Notification Access
-              </Text>
-              <View
-                className={`px-compact py-0.5 rounded-full ${
-                  notificationStatus.permissionGranted ? 'bg-soft-mint' : 'bg-surface border border-border'
-                }`}
-              >
-                <Text
-                  className={`font-label text-label-sm ${
-                    notificationStatus.permissionGranted ? 'text-on-soft-mint' : 'text-on-surface-variant'
-                  }`}
-                >
-                  {Platform.OS === 'ios'
-                    ? 'iOS Restricted'
-                    : !notificationStatus.supported
-                      ? 'Android Device Only'
-                      : notificationStatus.permissionGranted
-                        ? notificationStatus.serviceConnected
-                          ? 'Active'
-                          : 'Enabled (Reconnect)'
-                        : 'Off'}
+              <View className="flex-row items-center gap-minimal shrink-0">
+                <Text className="font-label-bold text-label-sm text-primary">
+                  {accountActionText}
                 </Text>
+                <MaterialIcons name="chevron-right" size={20} color={Colors.onSurfaceVariant} />
               </View>
-            </View>
-            <Text className="font-body text-body-sm text-on-surface-variant">
-              Enable Vibro under Android Notification Access so allowed messages, OTPs, payments,
-              and calls vibrate automatically even when Vibro is closed.
-            </Text>
+            </Pressable>
 
-            {Platform.OS !== 'ios' ? (
-              <View className="flex-row flex-wrap gap-sm">
-                <SecondaryButton
-                  label={
-                    notificationStatus.permissionGranted
-                      ? 'Manage Notification Access'
-                      : 'Enable Notification Access'
-                  }
-                  icon="notifications-active"
-                  compact
-                  onPress={() => void openAccessSettings()}
+            {auth.isSignedIn && supabaseEnabled ? (
+              <>
+                <SettingsDivider highContrastMode={highContrastMode} />
+                <SettingsNavigationRow
+                  icon="cloud-done"
+                  label={syncingBackup ? 'Backing Up...' : 'Back Up Now'}
+                  subtitle="Save your preferences and custom patterns to the cloud."
+                  onPress={handleSyncBackup}
+                  loading={syncingBackup}
+                  textScale={textScale}
+                  highContrastMode={highContrastMode}
                 />
-                {notificationStatus.permissionGranted && !notificationStatus.serviceConnected ? (
+              </>
+            ) : null}
+          </SettingsCard>
+        </View>
+
+        {/* 2. Appearance & Accessibility */}
+        <View className="gap-sm">
+          <SectionHeading
+            title="Appearance & Accessibility"
+            textScale={textScale}
+            highContrastMode={highContrastMode}
+          />
+          <SettingsCard highContrastMode={highContrastMode} textScale={textScale}>
+            <SettingsChipRow
+              label="Sensory Mode"
+              helperText={presetDescription}
+              options={PRESET_OPTIONS.map((item) => ({ value: item.id, label: item.label }))}
+              selectedValue={accessibilityProfile}
+              onSelect={handleSelectPreset}
+              accessibilityPrefix="Sensory mode"
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsChipRow
+              label="Text Size"
+              options={TEXT_SCALE_OPTIONS.map((scale) => ({
+                value: scale,
+                label: TEXT_SCALE_LABELS[scale],
+              }))}
+              selectedValue={textScale}
+              onSelect={(scale, label) => {
+                void updatePreferences({ textScale: scale });
+                showToast(`Text size set to ${label}.`, 'info');
+              }}
+              accessibilityPrefix="Text size"
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsToggleRow
+              label="High Contrast"
+              subtitle="Stronger borders and darker text for clarity."
+              value={highContrastMode}
+              onValueChange={(next) => {
+                void updatePreferences({ highContrastMode: next });
+                showToast(next ? 'High contrast enabled.' : 'Standard contrast restored.', 'info');
+              }}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsToggleRow
+              label="Reduced Motion"
+              subtitle="Minimize screen animations and transitions."
+              value={reducedMotion}
+              onValueChange={(next) => {
+                void updatePreferences({ reducedMotion: next });
+                showToast(next ? 'Reduced motion enabled.' : 'Standard motion enabled.', 'info');
+              }}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+          </SettingsCard>
+        </View>
+
+        {/* 3. Vibration Experience */}
+        <View className="gap-sm">
+          <SectionHeading
+            title="Vibration Experience"
+            textScale={textScale}
+            highContrastMode={highContrastMode}
+          />
+          <SettingsCard highContrastMode={highContrastMode} textScale={textScale}>
+            <SettingsToggleRow
+              label="Vibration"
+              subtitle="Feel messages, alerts, and practice patterns."
+              value={vibrationEnabled}
+              onValueChange={handleVibrationToggle}
+              accessibilityLabel="Enable Vibration"
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsChipRow
+              label="Vibration Strength"
+              helperText={capabilityNote}
+              options={STRENGTH_OPTIONS}
+              selectedValue={resolveStrengthBucket(vibrationStrength)}
+              onSelect={(strength, label) => {
+                void updatePreferences({ vibrationStrength: strength }).then(() =>
+                  syncPreferencesToNativeListener()
+                );
+                showToast(`Vibration strength set to ${label}.`, 'info');
+              }}
+              accessibilityPrefix="Vibration strength"
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+              disabled={!vibrationEnabled}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsChipRow
+              label="Vibration Speed"
+              options={SPEED_OPTIONS}
+              selectedValue={patternSpeed}
+              onSelect={(speed, label) => {
+                void updatePreferences({ patternSpeed: speed }).then(() =>
+                  syncPreferencesToNativeListener()
+                );
+                showToast(`Vibration speed set to ${label}.`, 'info');
+              }}
+              accessibilityPrefix="Vibration speed"
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+              disabled={!vibrationEnabled}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsChipRow
+              label="Repeat Signal"
+              options={REPEAT_OPTIONS}
+              selectedValue={defaultRepetition}
+              onSelect={(rep, label) => {
+                void updatePreferences({ defaultRepetition: rep });
+                showToast(`Repeat set to ${label}.`, 'info');
+              }}
+              accessibilityPrefix="Repeat signal"
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+              disabled={!vibrationEnabled}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsToggleRow
+              label="Instant Preview Pulse"
+              subtitle="Feel a short preview when selecting or browsing patterns."
+              value={hapticPreviewEnabled}
+              onValueChange={(next) => {
+                void updatePreferences({ hapticPreviewEnabled: next });
+                showToast(next ? 'Preview pulses enabled.' : 'Preview pulses turned off.', 'info');
+              }}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+              disabled={!vibrationEnabled}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <View className="p-standard">
+              <SecondaryButton
+                label="Test Vibration"
+                icon="vibration"
+                tone="mint"
+                compact
+                onPress={handleTestVibration}
+                disabled={!vibrationEnabled}
+              />
+            </View>
+          </SettingsCard>
+        </View>
+
+        {/* 4. Voice & Audio */}
+        <View className="gap-sm">
+          <SectionHeading
+            title="Voice & Audio"
+            textScale={textScale}
+            highContrastMode={highContrastMode}
+          />
+          <SettingsCard highContrastMode={highContrastMode} textScale={textScale}>
+            <SettingsToggleRow
+              label="Spoken Feedback"
+              subtitle="Read guidance and tactile pattern explanations aloud."
+              value={speechFeedbackEnabled}
+              onValueChange={(next) => {
+                void updatePreferences({ speechFeedbackEnabled: next });
+                if (!next) void stopSpeech();
+                showToast(next ? 'Spoken feedback enabled.' : 'Spoken feedback muted.', 'info');
+              }}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsToggleRow
+              label="Auto-Read Highlights"
+              subtitle="Speak translations, urgent notifications, and quiz results aloud."
+              value={autoSpeakImportant}
+              onValueChange={(next) => {
+                void updatePreferences({ autoSpeakImportant: next });
+                showToast(
+                  next ? 'Auto-read highlights enabled.' : 'Auto-read highlights turned off.',
+                  'info'
+                );
+              }}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsToggleRow
+              label="Voice Input"
+              subtitle="Speak messages and commands using the microphone."
+              value={voiceInputEnabled}
+              onValueChange={(next) => {
+                void updatePreferences({ voiceInputEnabled: next });
+                showToast(next ? 'Voice input enabled.' : 'Voice input turned off.', 'info');
+              }}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsToggleRow
+              label="Sound Cues"
+              subtitle="Play a soft tone when tapping or playing vibrations."
+              value={soundFeedbackEnabled}
+              onValueChange={(next) => {
+                void updatePreferences({ soundFeedbackEnabled: next });
+                showToast(next ? 'Sound cues turned on.' : 'Sound cues turned off.', 'info');
+              }}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsChipRow
+              label="Speaking Speed"
+              options={SPEECH_RATE_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+              }))}
+              selectedValue={speechRate}
+              onSelect={(rate, label) => {
+                void updatePreferences({ speechRate: rate });
+                showToast(`Speaking speed set to ${label}.`, 'info');
+              }}
+              accessibilityPrefix="Speech speed"
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsChipRow
+              label="Voice Language"
+              options={SPEECH_LANGUAGE_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+              }))}
+              selectedValue={speechLanguage}
+              onSelect={(language, label) => {
+                void updatePreferences({ speechLanguage: language });
+                showToast(`Language set to ${label}.`, 'info');
+              }}
+              accessibilityPrefix="Language"
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <View className="p-standard gap-sm">
+              {speechError ? (
+                <Text className="font-body text-body-sm text-error">{speechError}</Text>
+              ) : null}
+              <View className="flex-row gap-sm">
+                <View className="flex-1">
                   <SecondaryButton
-                    label="Reconnect Service"
+                    label="Repeat Last"
+                    accessibilityHint={
+                      lastSpokenText
+                        ? 'Repeats your last spoken message'
+                        : 'Plays a short voice sample at your chosen speed and language'
+                    }
+                    icon="volume-up"
+                    tone="mint"
+                    compact
+                    onPress={handleVoiceAction}
+                  />
+                </View>
+                <View className="flex-1">
+                  <SecondaryButton
+                    label="Stop Voice"
+                    icon="stop"
+                    compact
+                    disabled={speechStatus !== 'playing'}
+                    onPress={() => void stopSpeech({ ownerId: 'settings-voice-test' })}
+                  />
+                </View>
+              </View>
+              <SecondaryButton
+                label="Check Microphone Permission"
+                icon="mic-none"
+                compact
+                onPress={handleCheckMicPermission}
+              />
+            </View>
+          </SettingsCard>
+        </View>
+
+        {/* 5. Notification Alerts */}
+        <View className="gap-sm">
+          <SectionHeading
+            title="Notification Alerts"
+            textScale={textScale}
+            highContrastMode={highContrastMode}
+          />
+          <SettingsCard highContrastMode={highContrastMode} textScale={textScale}>
+            <View className="px-standard py-compact gap-sm">
+              <View className="flex-row items-center justify-between gap-sm">
+                <Text
+                  className="font-label-bold text-label-lg text-on-surface"
+                  style={{
+                    fontSize: a11yTheme.scaleFont(15),
+                    color: a11yTheme.primaryText,
+                  }}
+                >
+                  Android Alert Access
+                </Text>
+                <View className={`px-compact py-minimal rounded-full ${notificationAccessMeta.toneBg}`}>
+                  <Text className={`font-label-bold text-label-sm ${notificationAccessMeta.toneText}`}>
+                    {notificationAccessMeta.label}
+                  </Text>
+                </View>
+              </View>
+
+              <Text
+                className="font-body text-body-sm text-on-surface-variant"
+                style={{
+                  fontSize: a11yTheme.scaleFont(12.5),
+                  lineHeight: a11yTheme.scaleFont(18),
+                  color: a11yTheme.secondaryText,
+                }}
+              >
+                {notificationAccessMeta.summary}
+              </Text>
+
+              {notificationStatus.supported ? (
+                <View className="flex-row flex-wrap gap-sm pt-minimal">
+                  {!notificationStatus.permissionGranted ? (
+                    <View className="flex-1">
+                      <PrimaryButton
+                        label="Allow Access"
+                        icon="notifications-active"
+                        onPress={() => void openAccessSettings()}
+                      />
+                    </View>
+                  ) : !notificationStatus.serviceConnected ? (
+                    <View className="flex-1">
+                      <SecondaryButton
+                        label="Reconnect"
+                        icon="sync"
+                        tone="mint"
+                        compact
+                        onPress={() => void rebindService()}
+                      />
+                    </View>
+                  ) : null}
+
+                  <SecondaryButton
+                    label="Refresh"
                     icon="refresh"
                     compact
-                    onPress={() => void rebindService()}
+                    onPress={() => {
+                      void refreshStatus().then(() =>
+                        showToast('Checked notification access status.', 'info')
+                      );
+                    }}
                   />
-                ) : null}
-                {notificationStatus.permissionGranted && !notificationStatus.batteryOptimizationIgnored ? (
-                  <SecondaryButton
-                    label="Battery Reliability"
-                    icon="battery-charging-full"
-                    compact
-                    onPress={() => void openBatterySettings()}
-                  />
-                ) : null}
-              </View>
-            ) : null}
-          </View>
 
-          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-lg text-on-surface">
-                Automatic Haptic Notifications
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Automatically convert incoming alerts to touch in foreground and background.
-              </Text>
+                  {!notificationStatus.batteryOptimizationIgnored ? (
+                    <SecondaryButton
+                      label="Battery"
+                      icon="battery-saver"
+                      compact
+                      onPress={() => void openBatterySettings()}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
             </View>
-            <Switch
-              value={automaticHapticEnabled}
+
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsToggleRow
+              label="Background Alerts"
+              subtitle="Vibrate for incoming notifications when Vibro is minimized."
+              value={isBackgroundAlertsEnabled}
               accessibilityLabel="Automatic Haptic Notifications"
-              onValueChange={(val) => void handleToggleAutomaticNotifications(val)}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={automaticHapticEnabled ? Colors.primary : Colors.pureWhite}
+              onValueChange={(next) => {
+                void Promise.all([
+                  setMonitoringEnabled(next),
+                  setBackgroundHapticsEnabled(next),
+                ]);
+                showToast(
+                  next ? 'Background notification alerts enabled.' : 'Background alerts paused.',
+                  'info'
+                );
+              }}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
             />
-          </View>
 
-          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-md text-on-surface">
-                Emergency Alert Pass-Through
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Always convert critical safety and security alerts even if apps are filtered.
-              </Text>
-            </View>
-            <Switch
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsToggleRow
+              label="Urgent Alert Override"
+              subtitle="Always vibrate for urgent calls and emergency warnings."
               value={notificationStatus.emergencyPassThrough}
               accessibilityLabel="Emergency Alert Pass-Through"
-              onValueChange={(val) => void setEmergencyPassThrough(val)}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={notificationStatus.emergencyPassThrough ? Colors.primary : Colors.pureWhite}
+              onValueChange={(next) => {
+                void setEmergencyPassThrough(next);
+                showToast(next ? 'Urgent alerts will break through.' : 'Urgent override off.', 'info');
+              }}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
             />
-          </View>
 
-          <Pressable
-            onPress={() => void handleOpenAppPicker()}
-            accessibilityRole="button"
-            accessibilityLabel="Choose monitored notification apps"
-            className="min-h-12 px-compact py-sm rounded-input border border-border bg-surface flex-row items-center justify-between gap-compact active:bg-pale-mint"
-          >
-            <View className="flex-1">
-              <Text className="font-label-bold text-label-md text-on-surface">
-                Monitored Apps
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                {notificationStatus.monitoredPackages.length === 0
-                  ? 'All meaningful apps (Automatic)'
-                  : `${notificationStatus.monitoredPackages.length} selected apps`}
-              </Text>
-            </View>
-            <MaterialIcons name="chevron-right" size={20} color={Colors.onSurfaceVariant} />
-          </Pressable>
-        </View>
-
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-standard">
-          <View className="flex-row items-center justify-between gap-compact">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-lg text-on-surface">
-                Haptic Confirmation Cue
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Trigger a light selection pulse when starting a pattern.
-              </Text>
-            </View>
-            <Switch
-              value={soundFeedbackEnabled}
-              onValueChange={(val) => updatePreferences({ soundFeedbackEnabled: val })}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={soundFeedbackEnabled ? Colors.primary : Colors.pureWhite}
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsNavigationRow
+              icon="apps"
+              label="Choose Apps"
+              subtitle="Pick which apps can trigger vibrations."
+              valueText={monitoredCount > 0 ? `${monitoredCount} selected` : 'None'}
+              accessibilityLabel="Choose monitored notification apps"
+              onPress={handleOpenAppsPicker}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
             />
-          </View>
 
-          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-lg text-on-surface">
-                Reduced Motion
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Minimizes visual transitions while keeping tactile timelines clear.
-              </Text>
-            </View>
-            <Switch
-              value={reducedMotion}
-              onValueChange={(val) => updatePreferences({ reducedMotion: val })}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={reducedMotion ? Colors.primary : Colors.pureWhite}
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsToggleRow
+              label="Quiet Hours"
+              subtitle={
+                quietHoursEnabled
+                  ? `Paused from ${formatHour(quietHoursStartHour)} to ${formatHour(quietHoursEndHour)}`
+                  : 'Mute non-urgent vibrations overnight or while resting.'
+              }
+              value={quietHoursEnabled}
+              accessibilityLabel="Enable Quiet Hours"
+              onValueChange={(next) => {
+                void updatePreferences({ quietHoursEnabled: next }).then(() =>
+                  syncPreferencesToNativeListener()
+                );
+                showToast(next ? 'Quiet Hours turned on.' : 'Quiet Hours turned off.', 'info');
+              }}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
             />
-          </View>
 
-          <View className="flex-row items-center justify-between gap-compact pt-sm border-t border-border">
-            <View className="flex-1 gap-minimal">
-              <Text className="font-label-bold text-label-lg text-on-surface">
-                Auto-Preview Highlights
-              </Text>
-              <Text className="font-body text-body-sm text-on-surface-variant">
-                Highlight individual pulse bars as vibrations play.
-              </Text>
-            </View>
-            <Switch
-              value={hapticPreviewEnabled}
-              onValueChange={(val) => updatePreferences({ hapticPreviewEnabled: val })}
-              trackColor={{ false: Colors.border, true: Colors.sageGreen }}
-              thumbColor={hapticPreviewEnabled ? Colors.primary : Colors.pureWhite}
-            />
-          </View>
-        </View>
-
-        {/* Quick Navigation to Tools, History & Account */}
-        <View className="bg-pure-white border border-border rounded-md p-standard gap-compact">
-          <SectionHeader title="Tools, History & Account" />
-          <View className="gap-sm">
-            {[
-              {
-                label: 'Message Translator',
-                sub: 'Convert text notifications or phrases into tactile patterns',
-                icon: 'translate' as const,
-                route: '/translator',
-              },
-              {
-                label: 'Pattern Library',
-                sub: 'Browse all official Vibro signals and meanings',
-                icon: 'grid-view' as const,
-                route: '/patterns',
-              },
-              {
-                label: 'Custom Pattern Editor',
-                sub: 'Design and test your own vibration sequences',
-                icon: 'tune' as const,
-                route: '/patterns/custom',
-              },
-              {
-                label: 'Translation History',
-                sub: 'Replay and manage past message conversions',
-                icon: 'history' as const,
-                route: '/(tabs)/history',
-              },
-              {
-                label: 'Profile & Cloud Backup',
-                sub: 'Hardware diagnostics, local storage wipe & optional sync',
-                icon: 'person' as const,
-                route: '/profile',
-              },
-            ].map((item) => (
-              <Pressable
-                key={item.route}
-                onPress={() => router.push(item.route as never)}
-                accessibilityRole="button"
-                accessibilityLabel={item.label}
-                className="min-h-12 px-compact py-sm rounded-input border border-border bg-surface flex-row items-center justify-between gap-compact active:bg-pale-mint"
-              >
-                <View className="flex-row items-center gap-compact flex-1">
-                  <View className="w-9 h-9 rounded-sm bg-soft-mint items-center justify-center">
-                    <MaterialIcons name={item.icon} size={18} color={Colors.primary} />
+            {quietHoursEnabled ? (
+              <View className="px-standard pb-compact pt-minimal gap-sm">
+                <View className="flex-row gap-sm">
+                  <View className="flex-1 bg-pale-mint rounded-md px-compact py-sm gap-minimal">
+                    <Text className="font-label text-label-sm text-on-surface-variant text-center">
+                      Starts At
+                    </Text>
+                    <View className="flex-row items-center justify-between">
+                      <Pressable
+                        onPress={() =>
+                          void updatePreferences({
+                            quietHoursStartHour: (quietHoursStartHour + 23) % 24,
+                          }).then(() => syncPreferencesToNativeListener())
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel="Earlier start hour"
+                        className="w-8 h-8 rounded-full bg-pure-white items-center justify-center"
+                      >
+                        <MaterialIcons name="remove" size={16} color={Colors.primary} />
+                      </Pressable>
+                      <Text className="font-label-bold text-label-md text-on-surface">
+                        {formatHour(quietHoursStartHour)}
+                      </Text>
+                      <Pressable
+                        onPress={() =>
+                          void updatePreferences({
+                            quietHoursStartHour: (quietHoursStartHour + 1) % 24,
+                          }).then(() => syncPreferencesToNativeListener())
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel="Later start hour"
+                        className="w-8 h-8 rounded-full bg-pure-white items-center justify-center"
+                      >
+                        <MaterialIcons name="add" size={16} color={Colors.primary} />
+                      </Pressable>
+                    </View>
                   </View>
-                  <View className="flex-1">
-                    <Text className="font-label-bold text-label-md text-on-surface">
-                      {item.label}
+
+                  <View className="flex-1 bg-pale-mint rounded-md px-compact py-sm gap-minimal">
+                    <Text className="font-label text-label-sm text-on-surface-variant text-center">
+                      Ends At
                     </Text>
-                    <Text className="font-body text-body-sm text-on-surface-variant">
-                      {item.sub}
-                    </Text>
+                    <View className="flex-row items-center justify-between">
+                      <Pressable
+                        onPress={() =>
+                          void updatePreferences({
+                            quietHoursEndHour: (quietHoursEndHour + 23) % 24,
+                          }).then(() => syncPreferencesToNativeListener())
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel="Earlier end hour"
+                        className="w-8 h-8 rounded-full bg-pure-white items-center justify-center"
+                      >
+                        <MaterialIcons name="remove" size={16} color={Colors.primary} />
+                      </Pressable>
+                      <Text className="font-label-bold text-label-md text-on-surface">
+                        {formatHour(quietHoursEndHour)}
+                      </Text>
+                      <Pressable
+                        onPress={() =>
+                          void updatePreferences({
+                            quietHoursEndHour: (quietHoursEndHour + 1) % 24,
+                          }).then(() => syncPreferencesToNativeListener())
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel="Later end hour"
+                        className="w-8 h-8 rounded-full bg-pure-white items-center justify-center"
+                      >
+                        <MaterialIcons name="add" size={16} color={Colors.primary} />
+                      </Pressable>
+                    </View>
                   </View>
                 </View>
-                <MaterialIcons name="chevron-right" size={20} color={Colors.onSurfaceVariant} />
-              </Pressable>
-            ))}
-          </View>
+
+                <View className="flex-row items-center justify-between bg-pale-mint rounded-md px-compact py-sm">
+                  <Text className="font-label-bold text-label-md text-on-surface flex-1 pr-sm">
+                    Allow urgent alerts during Quiet Hours
+                  </Text>
+                  <Switch
+                    value={emergencyOverrideQuietHours}
+                    onValueChange={(next) =>
+                      void updatePreferences({ emergencyOverrideQuietHours: next }).then(() =>
+                        syncPreferencesToNativeListener()
+                      )
+                    }
+                    accessibilityLabel="Allow urgent alerts during Quiet Hours"
+                    trackColor={{ false: '#CBD5E1', true: a11yTheme.primaryBg }}
+                    thumbColor={Colors.pureWhite}
+                  />
+                </View>
+              </View>
+            ) : null}
+          </SettingsCard>
+        </View>
+
+        {/* 6. Storage & Data */}
+        <View className="gap-sm">
+          <SectionHeading
+            title="Storage & Data"
+            textScale={textScale}
+            highContrastMode={highContrastMode}
+          />
+          <SettingsCard highContrastMode={highContrastMode} textScale={textScale}>
+            <SettingsNavigationRow
+              icon="history"
+              label="Saved History"
+              subtitle="Review past translations and played alerts."
+              onPress={() => router.push('/(tabs)/history' as Href)}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsNavigationRow
+              icon="grid-view"
+              label="Pattern Library"
+              subtitle="Browse all built-in vibration signals."
+              onPress={() => router.push('/patterns' as Href)}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsNavigationRow
+              icon="tune"
+              label="Custom Patterns"
+              subtitle="Edit or test your saved custom vibrations."
+              onPress={() => router.push('/patterns/custom' as Href)}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsNavigationRow
+              icon="restart-alt"
+              label="Reset Preferences"
+              subtitle="Restore default vibration, voice, and display settings."
+              onPress={() => setResetModalVisible(true)}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsNavigationRow
+              icon="delete-outline"
+              label="Clear Device Data"
+              subtitle="Remove saved history, favorites, and practice scores on this phone."
+              destructive
+              loading={clearingData}
+              onPress={() => setClearDataModalVisible(true)}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+          </SettingsCard>
+        </View>
+
+        {/* 7. Help & About Vibro */}
+        <View className="gap-sm">
+          <SectionHeading
+            title="Help & About Vibro"
+            textScale={textScale}
+            highContrastMode={highContrastMode}
+          />
+          <SettingsCard highContrastMode={highContrastMode} textScale={textScale}>
+            <SettingsNavigationRow
+              icon="accessibility-new"
+              label="Touch & Screen Reader Guide"
+              subtitle="Tips for using Vibro with TalkBack, VoiceOver, or touch."
+              onPress={() => setGuideVisible(true)}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsNavigationRow
+              icon="settings-accessibility"
+              label="Phone Accessibility Settings"
+              subtitle="Open system TalkBack, font size, and vibration controls."
+              onPress={() => void openSystemAccessibilityOrAppSettings()}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <SettingsNavigationRow
+              icon="shield"
+              label="Privacy & Account"
+              subtitle="See how Vibro stores data on your phone and cloud."
+              onPress={() => router.push('/profile')}
+              textScale={textScale}
+              highContrastMode={highContrastMode}
+            />
+            <SettingsDivider highContrastMode={highContrastMode} />
+            <View className="px-standard py-compact flex-row items-center justify-between gap-compact">
+              <View className="flex-1 gap-minimal">
+                <Text
+                  className="font-label-bold text-label-lg text-on-surface"
+                  style={{
+                    fontSize: a11yTheme.scaleFont(15),
+                    color: a11yTheme.primaryText,
+                  }}
+                >
+                  Vibro
+                </Text>
+                <Text
+                  className="font-body text-body-sm text-on-surface-variant"
+                  style={{
+                    fontSize: a11yTheme.scaleFont(12.5),
+                    color: a11yTheme.secondaryText,
+                  }}
+                >
+                  Tactile messaging and accessible notifications
+                </Text>
+              </View>
+              <Text className="font-label text-label-sm text-on-surface-variant">
+                Version {appVersion}
+              </Text>
+            </View>
+          </SettingsCard>
         </View>
       </View>
-      <TalkBackGuideModal
-        visible={guideOpen}
-        screenReaderActive={screenReaderActive}
-        onClose={() => setGuideOpen(false)}
-      />
 
+      {/* Monitored Apps Modal */}
       <Modal
-        visible={appPickerOpen}
-        animationType="slide"
+        visible={appsModalVisible}
         transparent
-        onRequestClose={() => setAppPickerOpen(false)}
+        animationType="slide"
+        onRequestClose={() => setAppsModalVisible(false)}
       >
         <View className="flex-1 bg-black/40 justify-end">
-          <View className="bg-pure-white rounded-t-lg p-standard gap-compact max-h-[75%]">
+          <View className="bg-pure-white rounded-t-sheet border-t border-border max-h-[82%] p-section gap-standard">
             <View className="flex-row items-center justify-between gap-compact">
-              <Text className="font-headline text-headline-sm text-on-surface">
-                Monitored Apps
-              </Text>
+              <View className="flex-1 gap-minimal">
+                <Text className="font-headline text-headline-md text-on-surface">
+                  Choose Apps
+                </Text>
+                <Text className="font-body text-body-sm text-on-surface-variant">
+                  Only checked apps trigger background vibrations.
+                </Text>
+              </View>
               <Pressable
-                onPress={() => setAppPickerOpen(false)}
+                onPress={() => setAppsModalVisible(false)}
                 accessibilityRole="button"
-                accessibilityLabel="Close monitored apps picker"
-                className="min-h-10 px-compact py-minimal rounded-input border border-border justify-center"
+                accessibilityLabel="Close app picker"
+                className="w-10 h-10 rounded-full bg-pale-mint items-center justify-center"
               >
-                <Text className="font-label-bold text-label-sm text-on-surface">Done</Text>
+                <MaterialIcons name="close" size={20} color={Colors.onSurface} />
               </Pressable>
             </View>
 
-            <SecondaryButton
-              label="Monitor All Meaningful Apps (Default)"
-              icon="done-all"
-              compact
-              onPress={() => void clearMonitoredApps()}
-            />
+            <View className="flex-row gap-sm">
+              <View className="flex-1">
+                <SecondaryButton
+                  label="Choose Suggested"
+                  icon="auto-awesome"
+                  tone="mint"
+                  compact
+                  onPress={() => void selectRecommendedApps()}
+                />
+              </View>
+              <View className="flex-1">
+                <SecondaryButton
+                  label="Clear All"
+                  icon="clear-all"
+                  compact
+                  onPress={() => void clearMonitoredApps()}
+                />
+              </View>
+            </View>
 
-            <ScrollView className="max-h-80" contentContainerStyle={{ gap: 8 }}>
-              {loadingApps ? (
-                <Text className="font-body text-body-sm text-on-surface-variant py-4 text-center">
+            {loadingApps ? (
+              <View className="py-section items-center gap-sm">
+                <ActivityIndicator size="small" color={Colors.primary} />
+                <Text className="font-body text-body-sm text-on-surface-variant">
                   Loading installed apps...
                 </Text>
-              ) : installedApps.length === 0 ? (
-                <Text className="font-body text-body-sm text-on-surface-variant py-4 text-center">
-                  Installed app list is available on Android devices with Notification Access enabled.
+              </View>
+            ) : installedApps.length === 0 ? (
+              <View className="bg-pale-mint rounded-md p-standard">
+                <Text className="font-body text-body-sm text-on-surface-variant">
+                  No monitorable apps were returned on this device yet. Open this picker on your
+                  Android phone to select messaging, navigation, or delivery apps.
                 </Text>
-              ) : (
-                installedApps.map((app) => {
-                  const selected = notificationStatus.monitoredPackages.includes(app.packageName);
-                  return (
-                    <Pressable
-                      key={app.packageName}
-                      onPress={() => void toggleAppPackage(app.packageName)}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: selected }}
-                      className={`px-compact py-sm rounded-input border flex-row items-center justify-between ${
-                        selected ? 'bg-pale-mint border-primary' : 'bg-surface border-border'
-                      }`}
-                    >
-                      <Text className="font-label-bold text-label-md text-on-surface flex-1" numberOfLines={1}>
-                        {app.appName}
-                      </Text>
-                      <MaterialIcons
-                        name={selected ? 'check-box' : 'check-box-outline-blank'}
-                        size={20}
-                        color={selected ? Colors.primary : Colors.onSurfaceVariant}
-                      />
-                    </Pressable>
-                  );
-                })
-              )}
-            </ScrollView>
+              </View>
+            ) : (
+              <ScrollView className="max-h-96" showsVerticalScrollIndicator>
+                <View className="gap-sm">
+                  {installedApps.map((app) => {
+                    const checked = notificationStatus.monitoredPackages.includes(
+                      app.packageName
+                    );
+                    return (
+                      <Pressable
+                        key={app.packageName}
+                        onPress={() => void toggleAppPackage(app.packageName)}
+                        accessibilityRole="checkbox"
+                        accessibilityLabel={app.appName}
+                        accessibilityState={{ checked }}
+                        className={`px-compact py-sm rounded-md border flex-row items-center justify-between gap-sm ${
+                          checked ? 'bg-soft-mint border-primary' : 'bg-pure-white border-border'
+                        }`}
+                      >
+                        <View className="flex-1 gap-minimal">
+                          <View className="flex-row items-center gap-sm">
+                            <Text className="font-label-bold text-label-md text-on-surface">
+                              {app.appName}
+                            </Text>
+                            {app.recommended ? (
+                              <View className="px-sm py-minimal rounded-full bg-pale-mint">
+                                <Text className="font-label text-label-sm text-primary">
+                                  Suggested
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          <Text className="font-body text-body-sm text-on-surface-variant">
+                            {app.recommended ? 'Recommended alerts app' : 'Installed app'}
+                          </Text>
+                        </View>
+                        <MaterialIcons
+                          name={checked ? 'check-box' : 'check-box-outline-blank'}
+                          size={22}
+                          color={checked ? Colors.primary : Colors.onSurfaceVariant}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+            )}
+
+            <PrimaryButton label="Done" onPress={() => setAppsModalVisible(false)} />
           </View>
         </View>
       </Modal>
+
+      <TalkBackGuideModal
+        visible={guideVisible}
+        screenReaderActive={screenReaderEnabled}
+        onClose={() => setGuideVisible(false)}
+      />
+
+      <ConfirmationModal
+        visible={resetModalVisible}
+        title="Reset preferences?"
+        message="This restores vibration, voice, quiet hours, and display settings to their original defaults."
+        confirmLabel="Reset Settings"
+        cancelLabel="Cancel"
+        onConfirm={() => void handleConfirmResetDefaults()}
+        onCancel={() => setResetModalVisible(false)}
+      />
+
+      <ConfirmationModal
+        visible={clearDataModalVisible}
+        title="Clear device data?"
+        message="This deletes your saved message history, custom patterns, favorites, and practice scores from this phone."
+        confirmLabel="Clear Data"
+        cancelLabel="Keep Data"
+        destructive
+        onConfirm={() => void handleConfirmClearDeviceData()}
+        onCancel={() => setClearDataModalVisible(false)}
+      />
     </ScreenContainer>
   );
 }

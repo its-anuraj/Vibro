@@ -15,19 +15,11 @@ import {
 import { useAppAuth } from '@/features/auth/AuthContext';
 import { playHapticSegments, stopPlayback } from '@/features/haptics/playback/coordinator';
 import { understandUserMessage } from '@/features/translator/engine/messageUnderstanding';
-import {
-  useCustomPatterns,
-  useFavoritePatternIds,
-  useNotificationEvents,
-} from '@/hooks/useDataQueries';
+import { useCustomPatterns, useFavoritePatternIds } from '@/hooks/useDataQueries';
 import { useDynamicGreeting } from '@/hooks/useDynamicGreeting';
 import { usePlaybackLifecycle } from '@/hooks/usePlaybackLifecycle';
 import { MessageInputSchema } from '@/schemas/semantic';
-import {
-  stopAllVoiceAndAudio,
-  stopManagedVoiceRecognition,
-} from '@/services/voice/speechService';
-import { useNotificationStore } from '@/store/notificationStore';
+import { stopAllVoiceAndAudio, stopManagedVoiceRecognition } from '@/services/voice/speechService';
 import { usePlaybackStore } from '@/store/playbackStore';
 import { useSpeechStore } from '@/store/speechStore';
 import { useTranslatorStore } from '@/store/translatorStore';
@@ -58,11 +50,9 @@ export default function HomeScreen() {
   const playbackStatus = usePlaybackStore((s) => s.status);
   const activePatternId = usePlaybackStore((s) => s.activePatternId);
   const capabilities = usePlaybackStore((s) => s.capabilities);
-  const notificationStatus = useNotificationStore((s) => s.status);
 
   const { data: customPatterns = [] } = useCustomPatterns();
   const { data: favoriteIds = [] } = useFavoritePatternIds();
-  const { data: notificationEvents = [] } = useNotificationEvents(5);
 
   const favoritePatterns = useMemo(() => {
     const all = [...OFFICIAL_PATTERNS, ...customPatterns];
@@ -94,13 +84,7 @@ export default function HomeScreen() {
     });
   };
 
-  const notifSummary = !notificationStatus.supported
-    ? 'Configure alert rules and notification history.'
-    : !notificationStatus.permissionGranted
-      ? 'Android Notification Access needed to feel allowed alerts privately.'
-      : `${notificationStatus.monitoredPackages.length} monitored apps, ${notificationEvents.length} recent events.`;
-
-  const homeSummaryText = `${greeting}. Convert Message to Touch is ready. Quick actions: Explore Patterns, Start Learning, Create Pattern. Notification Alerts: ${notifSummary}`;
+  const homeSummaryText = `${greeting}. Convert Message to Touch is ready. Quick actions: Explore Patterns, Start Learning, Create Pattern.`;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -318,62 +302,6 @@ export default function HomeScreen() {
             </Pressable>
           </View>
         </View>
-
-        {/* Live Android Notification Alerts */}
-        <Pressable
-          onPress={() => router.push('/(tabs)/notifications' as never)}
-          accessibilityRole="button"
-          accessibilityLabel="Open Android notification tactile alerts and monitored apps"
-          className="bg-pure-white border border-border rounded-md p-standard gap-sm active:bg-pale-mint"
-        >
-          <View className="flex-row items-center justify-between gap-compact">
-            <View className="w-10 h-10 rounded-sm bg-soft-mint items-center justify-center shrink-0">
-              <MaterialIcons
-                name={
-                  notificationStatus.supported && notificationStatus.permissionGranted
-                    ? 'notifications-active'
-                    : 'notifications'
-                }
-                size={20}
-                color={Colors.primary}
-              />
-            </View>
-            <Text className="font-headline text-headline-sm text-on-surface flex-1" numberOfLines={1}>
-              Notification Alerts
-            </Text>
-            <View
-              className={`px-compact py-minimal rounded-full shrink-0 ${
-                notificationStatus.supported && notificationStatus.permissionGranted
-                  ? 'bg-soft-mint'
-                  : 'bg-soft-sky'
-              }`}
-            >
-              <Text
-                numberOfLines={1}
-                className={`font-label text-label-sm ${
-                  notificationStatus.supported && notificationStatus.permissionGranted
-                    ? 'text-on-soft-mint'
-                    : 'text-on-soft-sky'
-                }`}
-              >
-                {!notificationStatus.supported
-                  ? 'Setup Info'
-                  : !notificationStatus.permissionGranted
-                    ? 'Needs Access'
-                    : notificationStatus.serviceConnected
-                      ? 'Active'
-                      : 'Rebind'}
-              </Text>
-            </View>
-          </View>
-          <Text className="font-body text-body-sm text-on-surface-variant">
-            {!notificationStatus.supported
-              ? 'Configure on-device alert rules and view notification history.'
-              : !notificationStatus.permissionGranted
-                ? 'Grant Android Notification Access to feel allowed alerts privately.'
-                : `${notificationStatus.monitoredPackages.length} monitored apps · ${notificationEvents.length} recent events`}
-          </Text>
-        </Pressable>
 
         {/* Favourite Patterns (P1.3) */}
         {favoritePatterns.length > 0 ? (

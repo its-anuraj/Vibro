@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Pressable, Text, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -62,9 +62,11 @@ export default function QuizSessionScreen() {
     questions,
     currentIndex,
     questionStartTimeMs,
+    questionPlayStartedAtMs,
     sessionStartTimeMs,
     answers,
     currentFeedback,
+    markQuestionPlayed,
     submitAnswer,
     advanceQuestion,
     completeSession,
@@ -75,11 +77,13 @@ export default function QuizSessionScreen() {
 
   const playbackStatus = usePlaybackStore((s) => s.status);
   const activePatternId = usePlaybackStore((s) => s.activePatternId);
+  const lastOutcomePatternId = usePlaybackStore((s) => s.lastOutcomePatternId);
   const activeSegmentIndex = usePlaybackStore((s) => s.activeSegmentIndex);
   const statusMessage = usePlaybackStore((s) => s.statusMessage);
   const autoSpeakImportant = usePreferencesStore((s) => s.autoSpeakImportant);
   const speechFeedbackEnabled = usePreferencesStore((s) => s.speechFeedbackEnabled);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const playInFlightRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -159,21 +163,33 @@ export default function QuizSessionScreen() {
   const progressPct = Math.round(((currentIndex + (isAnswered ? 1 : 0)) / questions.length) * 100);
 
   const handlePlayPattern = async (slow = false) => {
-    if (isThisPlaying && !slow) {
+    if (playInFlightRef.current) return;
+    const livePlayback = usePlaybackStore.getState();
+    const currentlyPlayingThis =
+      (livePlayback.status === 'playing' || livePlayback.status === 'validating') &&
+      livePlayback.activePatternId === question.pattern.id;
+    if (currentlyPlayingThis && !slow) {
       stopPlayback('stopped', { ownerId: playbackOwnerId });
       return;
     }
-    patchQuestionForm({ hasPlayedCurrent: true });
-    await playHapticSegments(question.pattern.id, question.pattern.segments, {
-      source: 'learning',
-      speed: slow ? 'slow' : 'normal',
-      ownerId: playbackOwnerId,
-    });
+    playInFlightRef.current = true;
+    try {
+      patchQuestionForm({ hasPlayedCurrent: true });
+      markQuestionPlayed();
+      await playHapticSegments(question.pattern.id, question.pattern.segments, {
+        source: 'learning',
+        speed: slow ? 'slow' : 'normal',
+        ownerId: playbackOwnerId,
+      });
+    } finally {
+      playInFlightRef.current = false;
+    }
   };
 
   const handleSubmitBeginnerPracticed = () => {
     if (isAnswered) return;
-    const responseTimeMs = Math.max(0, Date.now() - questionStartTimeMs);
+    const baselineMs = questionPlayStartedAtMs ?? questionStartTimeMs;
+    const responseTimeMs = Math.max(0, Date.now() - baselineMs);
     const answerRecord: ValidatedLearningAnswer = {
       questionId: question.questionId,
       patternId: question.pattern.id,
@@ -194,7 +210,8 @@ export default function QuizSessionScreen() {
   const handleSubmitIntermediate = () => {
     if (!selectedOption || isAnswered) return;
     const evalRes = evaluateIntermediateAnswer(question, selectedOption);
-    const responseTimeMs = Math.max(0, Date.now() - questionStartTimeMs);
+    const baselineMs = questionPlayStartedAtMs ?? questionStartTimeMs;
+    const responseTimeMs = Math.max(0, Date.now() - baselineMs);
 
     submitAnswer(
       {
@@ -228,7 +245,8 @@ export default function QuizSessionScreen() {
       direction: advDir,
       urgency: advUrgency,
     });
-    const responseTimeMs = Math.max(0, Date.now() - questionStartTimeMs);
+    const baselineMs = questionPlayStartedAtMs ?? questionStartTimeMs;
+    const responseTimeMs = Math.max(0, Date.now() - baselineMs);
 
     submitAnswer(
       {
@@ -493,10 +511,12 @@ export default function QuizSessionScreen() {
                 </Text>
               </View>
 
-              {statusMessage && activePatternId === question.pattern.id ? (
+              {statusMessage &&
+              (activePatternId === question.pattern.id ||
+                lastOutcomePatternId === question.pattern.id) ? (
                 <Toast
                   message={statusMessage}
-                  tone={playbackStatus === 'unsupported' ? 'warning' : 'info'}
+                  tone={playbackStatus === 'unsupported' || playbackStatus === 'error' ? 'warning' : 'info'}
                 />
               ) : null}
 

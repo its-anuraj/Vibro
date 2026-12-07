@@ -195,4 +195,29 @@ describe('HomeScreen Header & Dynamic Local Greeting', () => {
     expect(learnView.getByLabelText('Curriculum progress 0%')).toBeTruthy();
     expect(learnView.getByLabelText('Learning progress 4%')).toBeTruthy();
   });
+
+  it('removes Notification Alerts card from HomeScreen while keeping Quick Actions and Favourites aligned', async () => {
+    jest.setSystemTime(new Date(2026, 11, 5, 22, 15, 0));
+
+    const home = await render(<HomeScreen />);
+
+    expect(home.queryByText('Notification Alerts')).toBeNull();
+    expect(home.queryByText('Setup Info')).toBeNull();
+    expect(home.queryByText('Needs Access')).toBeNull();
+    expect(
+      home.queryByText('Configure on-device alert rules and view notification history.')
+    ).toBeNull();
+    expect(
+      home.queryByText('Grant Android Notification Access to feel allowed alerts privately.')
+    ).toBeNull();
+    expect(
+      home.queryByLabelText('Open Android notification tactile alerts and monitored apps')
+    ).toBeNull();
+
+    // Quick Actions and Favourites remain rendered cleanly
+    expect(home.getByText('Quick Actions')).toBeTruthy();
+    expect(home.getByText('Explore Patterns')).toBeTruthy();
+    expect(home.getByText('Favourites')).toBeTruthy();
+    expect(home.getByText('Left Turn')).toBeTruthy();
+  });
 });

@@ -58,14 +58,15 @@ describe('SettingsView Default Learning Difficulty Removal', () => {
     expect(queryByText('Intermediate')).toBeNull();
     expect(queryByText('Advanced')).toBeNull();
 
-    // Unrelated Haptic & Accessibility settings remain present
-    expect(getByText('Enable Vibration Playback')).toBeTruthy();
-    expect(getByText('Preferred Vibration Strength')).toBeTruthy();
-    expect(getByText('Haptic Confirmation Cue')).toBeTruthy();
+    // Unrelated Haptic & Accessibility settings remain present with clean labels
+    expect(getByText('Vibration')).toBeTruthy();
+    expect(getByText('Vibration Strength')).toBeTruthy();
+    expect(getByText('Instant Preview Pulse')).toBeTruthy();
     expect(getByText('Reduced Motion')).toBeTruthy();
-    expect(getByText('Auto-Preview Highlights')).toBeTruthy();
-    expect(getByText('Voice, Speech & Sensory Controls')).toBeTruthy();
-    expect(getByText('Tools, History & Account')).toBeTruthy();
+    expect(getByText('Voice & Audio')).toBeTruthy();
+    expect(getByText('Notification Alerts')).toBeTruthy();
+    expect(getByText('Storage & Data')).toBeTruthy();
+    expect(getByText('Help & About Vibro')).toBeTruthy();
   });
 
   it('preserves full level switching and quiz session start functionality on LearnScreen', async () => {
